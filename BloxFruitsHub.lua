@@ -2856,6 +2856,7 @@ UI:addLabel(tab, "3. PVP TRAINING")
 
 local pvpBox = UI:addParagraph(tab, "PvP", "Level check: -")
 local targetBox = UI:addParagraph(tab, "Target", "No opponent")
+local debugBox = UI:addParagraph(tab, "Debug", "speed: 0  dist: -")
 local sessionBox = UI:addParagraph(tab, "Session (5 min)", "Not started")
 
 local pvpSession = { active = false, start = 0, deaths = 0, bounty0 = nil, lastDead = false, kills = 0 }
@@ -2982,22 +2983,28 @@ local function flyTo(goalPos, speedMult)
 
     setCharCollide(false)  -- pass through everything
 
-    -- step toward the goal this frame (move the whole character, not just HRP)
-    local char = Hub.getCharacter()
+    -- move the HumanoidRootPart directly (its pivot IS the character's position)
     local step = math.min(dist, speed * 0.03)
     pcall(function()
-        if char then
-            char:PivotTo(hrp.CFrame + dir * step)
-        else
-            hrp.CFrame = hrp.CFrame + dir * step
-        end
-    end)
-
-    -- keep upright + kill leftover velocity so we don't get flung
-    pcall(function()
+        hrp.CFrame = hrp.CFrame + dir * step
         hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
         hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
     end)
+end
+
+-- Debug readout (updated by the flight loop, throttled)
+local debugState = { lastPos = nil, lastT = os.clock(), speed = 0 }
+local function updateDebug()
+    local hrp = Hub.getHRP()
+    if not hrp then return end
+    local now = os.clock()
+    if debugState.lastPos then
+        local moved = (hrp.Position - debugState.lastPos).Magnitude
+        local dt = math.max(now - debugState.lastT, 0.001)
+        debugState.speed = math.floor(moved / dt)
+    end
+    debugState.lastPos = hrp.Position
+    debugState.lastT = now
 end
 
 -- Persistent NoClip toggle (independent of flight)
@@ -3033,6 +3040,7 @@ task.spawn(function()
         if flyGoal and Settings.BHT_AutoPvP then
             pcall(function() flyTo(flyGoal) end)
         end
+        pcall(updateDebug)
     end)
 end)
 
@@ -3164,6 +3172,7 @@ task.spawn(function()
                     flyGoal = hrp and (hrp.Position + Vector3.new(0, 500, 0)) or nil  -- fast escape upward
                     engage.lastDmg = os.clock()  -- don't count heal time toward the timeout
                     targetBox.Set({ Content = string.format("HEALING... %d HP (waiting %d)", math.floor(hp), Settings.BHT_EngageHP or 7000) })
+                    debugBox.Set({ Content = string.format("speed: %d studs/s", debugState.speed) })
                 else
                     local target, dist = getOpponent()
                     if target then
@@ -3190,6 +3199,7 @@ task.spawn(function()
                             end
                         else
                             targetBox.Set({ Content = string.format("%s Lv.%d  [%d studs]", target.Name, getPlayerLevel(target), math.floor(dist or 0)) })
+                            debugBox.Set({ Content = string.format("speed: %d studs/s  dist: %d", debugState.speed, math.floor(dist or 0)) })
                             followAim(target)
                             if inRange and thum then
                                 doCombo(thum, target.Name)
