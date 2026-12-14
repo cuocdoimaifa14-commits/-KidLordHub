@@ -3018,21 +3018,28 @@ task.spawn(function()
                     if hrp then
                         flyTo(hrp.Position + Vector3.new(0, 400, 0), 1.5)
                     end
+                    engage.lastDmg = os.clock()  -- don't count heal time toward the 5s timeout
                     targetBox.Set({ Content = string.format("HEALING... %d HP (waiting %d)", math.floor(hp), Settings.BHT_EngageHP or 7000) })
                 else
                     local target, dist = getOpponent()
                     if target then
                         local tchar = target.Character
                         local thum = tchar and tchar:FindFirstChild("Humanoid")
-                        if thum and checkDamageTimeout(target, thum) then
+                        local inRange = dist and dist < 12
+                        if not inRange then
+                            -- still chasing: don't count toward the 5s no-damage timeout
+                            engage.lastDmg = os.clock()
+                        end
+                        if thum and inRange and checkDamageTimeout(target, thum) then
                             targetBlacklist[target.Name] = true
+                            lockedOpponent = nil
                             engage.target = nil
                             targetBox.Set({ Content = target.Name .. " - no damage 5s, skipped" })
                             stopFlight()
                         else
                             targetBox.Set({ Content = string.format("%s  [%d studs]", target.Name, math.floor(dist or 0)) })
                             followAim(target)
-                            if dist and dist < 12 and thum then
+                            if inRange and thum then
                                 doCombo(thum, target.Name)
                                 doHaki()
                             end
