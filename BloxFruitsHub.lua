@@ -156,7 +156,7 @@ end
 function Hub.Click()
     pcall(function()
         VirtualInputManager:SendMouseButtonEvent(0, 0, 0, true, game, 1)
-        task.wait(0.03)
+        task.wait(0.08)
         VirtualInputManager:SendMouseButtonEvent(0, 0, 0, false, game, 1)
     end)
 end
@@ -1408,16 +1408,34 @@ UI:addButton(tab, "Travel to Sea 3 (Zou)", function() Hub.Invoke("TravelZou") en
 
 -- ===================== LOOPS =====================
 
+-- Equip best weapon (used by farm + auto-equip)
+local function equipBest()
+    local char = Hub.getCharacter()
+    local bp = Hub.Player and Hub.Player.Backpack
+    if not char or not bp or not char:FindFirstChild("Humanoid") then return end
+    if char:FindFirstChildOfClass("Tool") then return end
+    local wt = Settings.WeaponType or "Melee"
+    for _, v in pairs(bp:GetChildren()) do
+        if v:IsA("Tool") and v.ToolTip == wt then
+            char.Humanoid:EquipTool(v)
+            return
+        end
+    end
+end
+
 -- Auto Farm
 task.spawn(function()
     while task.wait() do
         if Settings.AutoFarm and not Settings.AutoQuest then
             pcall(function()
+                equipBest()
                 local enemy = Hub.nearestEnemy(nil)
                 if enemy then
                     local ehrp = enemy:FindFirstChild("HumanoidRootPart")
                     if ehrp then
-                        Hub.TP(ehrp.CFrame * CFrame.new(0, 12, 0))
+                        Hub.TP(ehrp.CFrame * CFrame.new(0, 8, 0))
+                        task.wait(0.05)
+                        Hub.Click()
                         Hub.Click()
                     end
                 end
@@ -1450,13 +1468,16 @@ task.spawn(function()
                         else
                             local enemy = Hub.nearestEnemy(target.Monster)
                             if enemy and enemy:FindFirstChild("HumanoidRootPart") then
-                                Hub.TP(enemy.HumanoidRootPart.CFrame * CFrame.new(0, 12, 0))
+                                Hub.TP(enemy.HumanoidRootPart.CFrame * CFrame.new(0, 8, 0))
                             end
                         end
                     else
+                        equipBest()
                         local enemy = Hub.nearestEnemy(target.Monster)
                         if enemy and enemy:FindFirstChild("HumanoidRootPart") then
-                            Hub.TP(enemy.HumanoidRootPart.CFrame * CFrame.new(0, 12, 0))
+                            Hub.TP(enemy.HumanoidRootPart.CFrame * CFrame.new(0, 8, 0))
+                            task.wait(0.05)
+                            Hub.Click()
                             Hub.Click()
                         end
                     end
@@ -1502,7 +1523,11 @@ task.spawn(function()
                     local hum = enemy:FindFirstChild("Humanoid")
                     local ehrp = enemy:FindFirstChild("HumanoidRootPart")
                     if hum and hum.Health > 0 and ehrp then
-                        ehrp.CFrame = hrp.CFrame * CFrame.new(0, 5, 5)
+                        pcall(function()
+                            ehrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+                            ehrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+                            enemy:PivotTo(hrp.CFrame * CFrame.new(0, 4, 0))
+                        end)
                     end
                 end
             end)
@@ -1512,19 +1537,6 @@ task.spawn(function()
 end)
 
 -- Auto Equip
-local function equipBest()
-    local char = Hub.getCharacter()
-    local bp = Hub.Player and Hub.Player.Backpack
-    if not char or not bp or not char:FindFirstChild("Humanoid") then return end
-    if char:FindFirstChildOfClass("Tool") then return end
-    local wt = Settings.WeaponType or "Melee"
-    for _, v in pairs(bp:GetChildren()) do
-        if v:IsA("Tool") and v.ToolTip == wt then
-            char.Humanoid:EquipTool(v)
-            return
-        end
-    end
-end
 task.spawn(function()
     while task.wait(0.5) do
         if Settings.AutoEquip then pcall(equipBest) end
@@ -2505,6 +2517,41 @@ task.spawn(function()
                 Hub.Services.VirtualUser:ClickButton2(Vector2.new())
             end)
         end
+    end
+end)
+
+-- ===================== BOOST FPS =====================
+UI:addLabel(tab, "BOOST FPS")
+UI:addToggle(tab, "Boost FPS (optimize RAM/GPU)", false, function(v) Settings.BoostFPS = v end)
+UI:addButton(tab, "Cleanup now", function() pcall(runBoost) end)
+
+local function runBoost()
+    local Lighting = game:GetService("Lighting")
+    pcall(function()
+        Lighting.GlobalShadows = false
+        Lighting.FogEnd = 100000
+        Lighting.Brightness = 2
+    end)
+    local ws = Hub.Services.Workspace
+    local toDelete = {}
+    for _, v in pairs(ws:GetDescendants()) do
+        if v:IsA("ParticleEmitter") or v:IsA("Smoke") or v:IsA("Fire") or v:IsA("Sparkles") then
+            v.Enabled = false
+        elseif v:IsA("Decal") then
+            v.Transparency = 1
+        elseif v:IsA("BasePart") and v.Name:match("Grass|Leaf|Plant|Bush|Pebble|Grain|Petal|Pollen|Dust|Rock") then
+            table.insert(toDelete, v)
+        end
+    end
+    for _, v in ipairs(toDelete) do
+        pcall(function() v:Destroy() end)
+    end
+    Hub.Notify("Boost FPS", "Cleaned " .. tostring(#toDelete) .. " objects.", 3)
+end
+
+task.spawn(function()
+    while task.wait(20) do
+        if Settings.BoostFPS then pcall(runBoost) end
     end
 end)
 
