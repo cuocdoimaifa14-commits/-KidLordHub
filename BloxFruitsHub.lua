@@ -1581,7 +1581,13 @@ task.spawn(function()
             pcall(function()
                 local enemy = Hub.nearestEnemy(nil)
                 local hum = enemy and enemy:FindFirstChildOfClass("Humanoid")
-                if hum then
+                local ehrp = enemy and enemy:FindFirstChild("HumanoidRootPart")
+                if hum and ehrp then
+                    -- move onto the enemy before attacking
+                    local hrp = Hub.getHRP()
+                    if hrp and (ehrp.Position - hrp.Position).Magnitude > 10 then
+                        hrp.CFrame = ehrp.CFrame * CFrame.new(0, 6, 0)
+                    end
                     doCombo(hum, enemy.Name)
                 end
                 doHaki()
@@ -1774,7 +1780,7 @@ local function flyTo(goalPos, speedMult)
     end
 
     local goal = CFrame.new(goalPos) * (hrp.CFrame - hrp.CFrame.Position)  -- keep rotation
-    local factor = math.clamp(0.35 * (speedMult or Settings.BHT_FlySpeed or 1), 0.1, 0.9)
+    local factor = math.clamp(0.6 * (speedMult or Settings.BHT_FlySpeed or 1), 0.1, 0.95)
     pcall(function()
         hrp.CFrame = hrp.CFrame:Lerp(goal, factor)
         hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
@@ -1827,8 +1833,12 @@ end
 -- Dedicated flight loop: runs every frame, independent of slow combat waits
 task.spawn(function()
     RunService.RenderStepped:Connect(function()
-        if flyGoal and Settings.BHT_AutoPvP then
-            pcall(function() flyTo(flyGoal) end)
+        if Settings.BHT_AutoPvP then
+            -- resolve goal live from the locked opponent each frame
+            local tgt = lockedOpponent
+            local thrp = tgt and tgt.Character and tgt.Character:FindFirstChild("HumanoidRootPart")
+            if thrp then flyGoal = thrp.Position + Vector3.new(0, 2, 0) end
+            if flyGoal then pcall(function() flyTo(flyGoal) end) end
         end
         pcall(updateDebug)
     end)
