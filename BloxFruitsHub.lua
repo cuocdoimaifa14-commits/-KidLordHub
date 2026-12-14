@@ -1315,6 +1315,7 @@ local Players = Hub.Services.Players
 local RunService = Hub.Services.RunService
 
 local nearestPlayerToMe  -- forward declaration (assigned later)
+local sharedState = { healing = false, flyGoal = nil }  -- shared with the flight loop
 
 local tab = UI:addTab("Bounty")
 
@@ -1836,6 +1837,7 @@ end)
 
 -- Flight target, consumed by the dedicated per-frame flight loop (not the combat loop)
 local flyGoal = nil
+local function setFlyGoal(v) flyGoal = v; sharedState.flyGoal = v end
 local function followAim(target)
     local tchar = target and target.Character
     local thrp = tchar and tchar:FindFirstChild("HumanoidRootPart")
@@ -1862,10 +1864,14 @@ end
 task.spawn(function()
     RunService.RenderStepped:Connect(function()
         if Settings.BHT_AutoPvP then
-            -- resolve goal live from the locked opponent each frame
-            local tgt = lockedOpponent
-            local thrp = tgt and tgt.Character and tgt.Character:FindFirstChild("HumanoidRootPart")
-            if thrp then flyGoal = thrp.Position + Vector3.new(0, 2, 0) end
+            if not sharedState.healing then
+                -- resolve goal live from the locked opponent each frame
+                local tgt = lockedOpponent
+                local thrp = tgt and tgt.Character and tgt.Character:FindFirstChild("HumanoidRootPart")
+                if thrp then flyGoal = thrp.Position + Vector3.new(0, 2, 0) end
+            else
+                flyGoal = sharedState.flyGoal  -- fly up to escape
+            end
             if flyGoal then pcall(function() flyTo(flyGoal) end) end
         end
         pcall(updateDebug)
@@ -1950,19 +1956,25 @@ nearestPlayerToMe = function()
     return best
 end
 
+-- Independent per-target damage watchdog (keyed by name, not a single shared slot)
+local dmgWatch = { name = nil, minHp = nil, since = 0 }
+
 local function checkDamageTimeout(plr, hum)
-    if engage.target ~= plr then
-        engage.target = plr
-        engage.lastHp = hum.Health
-        engage.lastDmg = os.clock()
+    local now = os.clock()
+    if dmgWatch.name ~= plr.Name then
+        dmgWatch.name = plr.Name
+        dmgWatch.minHp = hum.Health
+        dmgWatch.since = now
         return false
     end
-    if hum.Health < (engage.lastHp or hum.Health) then
-        engage.lastHp = hum.Health
-        engage.lastDmg = os.clock()
+    -- any drop below the best (lowest) HP we have seen resets the timer
+    if hum.Health < (dmgWatch.minHp or hum.Health) then
+        dmgWatch.minHp = hum.Health
+        dmgWatch.since = now
         return false
     end
-    return (os.clock() - engage.lastDmg) >= 2.5
+    -- no new damage for 2.5s while in range
+    return (now - dmgWatch.since) >= 2.5
 end
 
 -- main PvP loop: follow + aim + combo (+ heal/flee)
@@ -1995,10 +2007,11 @@ task.spawn(function()
                 else
                     healing = false
                 end
+                sharedState.healing = healing
 
                 if healing then
                     local hrp = Hub.getHRP()
-                    flyGoal = hrp and (hrp.Position + Vector3.new(0, 500, 0)) or nil  -- fast escape upward
+                    setFlyGoal(hrp and (hrp.Position + Vector3.new(0, 500, 0)) or nil)  -- fast escape upward
                     engage.lastDmg = os.clock()  -- don't count heal time toward the timeout
                     targetBox.Set({ Content = string.format("HEALING... %d HP (waiting %d)", math.floor(hp), Settings.BHT_EngageHP or 7000) })
                     debugBox.Set({ Content = string.format("speed: %d studs/s", debugState.speed) })
@@ -2033,6 +2046,8 @@ task.spawn(function()
                             lockedOpponent = nil
                             engage.target = nil
                             aggro.name = nil
+                            dmgWatch.name = nil
+                            dmgWatch.minHp = nil
                             targetBox.Set({ Content = target.Name .. " - no damage, switching" })
                             local nextT = getOpponent()
                             if nextT then
@@ -2062,7 +2077,9 @@ task.spawn(function()
         else
             engage.target = nil
             healing = false
+            sharedState.healing = false
             flyGoal = nil
+            sharedState.flyGoal = nil
             stopFlight()
         end
         task.wait(0.03)
