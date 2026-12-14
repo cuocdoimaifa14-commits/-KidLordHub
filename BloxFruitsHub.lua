@@ -2724,6 +2724,8 @@ task.spawn(function()
                 local hum = char and char:FindFirstChildOfClass("Humanoid")
                 if hum and hum.Sit then
                     Hub.pressKey("Space", 0.1)
+                    hum.Sit = false          -- reliable unseat
+                    hum.Jump = true
                 end
             end)
         end
@@ -2805,7 +2807,7 @@ local pvpSession = { active = false, start = 0, deaths = 0, bounty0 = nil, lastD
 
 local function getBounty()
     local ls = Hub.Player and Hub.Player:FindFirstChild("leaderstats")
-    local b = ls and ls:FindFirstChild("Bounty")
+    local b = ls and (ls:FindFirstChild("Bounty/Honor") or ls:FindFirstChild("Bounty"))
     if b then return b.Value end
     local data = Hub.getData()
     if data then
@@ -2925,6 +2927,13 @@ local function flyTo(goalPos, speedMult)
     smoothedVel = smoothedVel:Lerp(desired, 0.2)  -- smooth to stop rubber-banding
     if smoothedVel.Magnitude < 1 then smoothedVel = Vector3.new(0, 0, 0) end
     bv.Velocity = smoothedVel
+    -- anti-fling: kill spin so physics can't throw the character
+    pcall(function()
+        hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+        if hrp.AssemblyLinearVelocity.Y > 250 then
+            hrp.AssemblyLinearVelocity = Vector3.new(hrp.AssemblyLinearVelocity.X, 250, hrp.AssemblyLinearVelocity.Z)
+        end
+    end)
 end
 
 -- NoClip (pass through all obstacles)
