@@ -1317,6 +1317,11 @@ local RunService = Hub.Services.RunService
 local nearestPlayerToMe  -- forward declaration (assigned later)
 local sharedState = { healing = false, flyGoal = nil }  -- shared with the flight loop
 
+-- Forward declarations (assigned later). Must exist before getOpponent uses them.
+local aggro = { name = nil, expire = 0 }
+local engage = { target = nil, lastHp = nil, lastDmg = 0 }
+local lastSelfHP = nil
+
 local tab = UI:addTab("Bounty")
 
 -- ===================================================================
@@ -1943,12 +1948,7 @@ UI:addSlider(tab, "Fly speed", 0.5, 3, 1, function(v) Settings.BHT_FlySpeed = v 
 UI:addSlider(tab, "Switch target after (s)", 2, 30, 10, function(v) Settings.BHT_SwitchTime = v end)
 UI:addSlider(tab, "Search radius (studs)", 100, 5000, 2000, function(v) Settings.BHT_MaxDistance = v end)
 
--- damage tracking: switch target if no damage dealt within 2.5s
-local engage = { target = nil, lastHp = nil, lastDmg = 0 }
-
--- Aggro: when we take damage, lock onto the nearest player (likely attacker)
-local aggro = { name = nil, expire = 0 }
-local lastSelfHP = nil
+-- engage / aggro / lastSelfHP are forward-declared at the top of the module.
 
 nearestPlayerToMe = function()
     local hrp = Hub.getHRP()
