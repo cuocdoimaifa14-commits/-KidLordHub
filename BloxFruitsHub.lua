@@ -1701,24 +1701,42 @@ local function getBounty()
     return nil
 end
 
--- Safe zone: true if the character is inside any SafeZone part volume.
+-- Safe zone: matches the game's own rule (WorldOrigin.SafeZones part within 400
+-- studs) but WITHOUT the HP>=90% condition, so damaged players are still excluded.
+local SAFE_RADIUS = 400
+local safeParts, safeCacheT = {}, 0
+
+local function gatherSafeParts()
+    local now = os.clock()
+    if now - safeCacheT < 3 and #safeParts > 0 then return safeParts end
+    safeCacheT = now
+    safeParts = {}
+    local worldOrigin = Workspace:FindFirstChild("WorldOrigin")
+    local safeZones = worldOrigin and worldOrigin:FindFirstChild("SafeZones")
+    if safeZones then
+        for _, child in pairs(safeZones:GetDescendants()) do
+            if child:IsA("BasePart") then table.insert(safeParts, child) end
+        end
+    end
+    -- fallback: parts named like a safe zone anywhere in the map
+    if #safeParts == 0 then
+        for _, d in pairs(Workspace:GetDescendants()) do
+            if d:IsA("BasePart") and d.Name:lower():find("safezone", 1, true) then
+                table.insert(safeParts, d)
+            end
+        end
+    end
+    return safeParts
+end
+
 local function isInSafeZone(character)
     if not character then return false end
     local hrp = character:FindFirstChild("HumanoidRootPart")
     if not hrp then return false end
-    local worldOrigin = Workspace:FindFirstChild("WorldOrigin")
-    local safeZones = worldOrigin and worldOrigin:FindFirstChild("SafeZones")
-    if not safeZones then return false end
     local pos = hrp.Position
-    for _, part in pairs(safeZones:GetDescendants()) do
-        if part:IsA("BasePart") then
-            local rel = part.CFrame:PointToObjectSpace(pos)
-            local half = part.Size / 2
-            if math.abs(rel.X) <= half.X + 5
-                and math.abs(rel.Y) <= half.Y + 5
-                and math.abs(rel.Z) <= half.Z + 5 then
-                return true
-            end
+    for _, part in ipairs(gatherSafeParts()) do
+        if part.Parent and (part.Position - pos).Magnitude <= SAFE_RADIUS then
+            return true
         end
     end
     return false
