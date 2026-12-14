@@ -1930,6 +1930,7 @@ UI:addToggle(tab, "Auto Heal (fly up when low HP)", false, function(v) Settings.
 UI:addSlider(tab, "Flee below HP", 100, 20000, 2000, function(v) Settings.BHT_FleeHP = v end)
 UI:addSlider(tab, "Re-engage above HP", 100, 20000, 7000, function(v) Settings.BHT_EngageHP = v end)
 UI:addSlider(tab, "Fly speed", 0.5, 3, 1, function(v) Settings.BHT_FlySpeed = v end)
+UI:addSlider(tab, "Switch target after (s)", 2, 30, 10, function(v) Settings.BHT_SwitchTime = v end)
 
 -- damage tracking: switch target if no damage dealt within 2.5s
 local engage = { target = nil, lastHp = nil, lastDmg = 0 }
@@ -1973,8 +1974,8 @@ local function checkDamageTimeout(plr, hum)
         dmgWatch.since = now
         return false
     end
-    -- no new damage for 2.5s while in range
-    return (now - dmgWatch.since) >= 2.5
+    -- no new damage for N seconds while in range -> switch target
+    return (now - dmgWatch.since) >= (Settings.BHT_SwitchTime or 10)
 end
 
 -- main PvP loop: follow + aim + combo (+ heal/flee)
@@ -2016,21 +2017,22 @@ task.spawn(function()
                     targetBox.Set({ Content = string.format("HEALING... %d HP (waiting %d)", math.floor(hp), Settings.BHT_EngageHP or 7000) })
                     debugBox.Set({ Content = string.format("speed: %d studs/s", debugState.speed) })
                 else
-                    local target, dist = getOpponent()
-
-                    -- If the target we were fighting is now dead, mark it defeated and switch.
-                    if target then
-                        local thum = target.Character and target.Character:FindFirstChild("Humanoid")
-                        if engage.target == target and (not thum or thum.Health <= 0) then
-                            defeated[target.Name] = os.clock() + 15
+                    -- Check the target we WERE fighting BEFORE picking a new one.
+                    if engage.target then
+                        local oldHum = engage.target.Character and engage.target.Character:FindFirstChild("Humanoid")
+                        if not oldHum or oldHum.Health <= 0 then
+                            defeated[engage.target.Name] = os.clock() + 15
                             lockedOpponent = nil
-                            engage.target = nil
                             aggro.name = nil
+                            dmgWatch.name = nil
+                            dmgWatch.minHp = nil
+                            targetBox.Set({ Content = engage.target.Name .. " defeated, switching" })
+                            engage.target = nil
                             flyGoal = nil
-                            targetBox.Set({ Content = target.Name .. " defeated, switching" })
-                            target, dist = getOpponent()  -- pick the next one right away
                         end
                     end
+
+                    local target, dist = getOpponent()
 
                     if target then
                         local tchar = target.Character
