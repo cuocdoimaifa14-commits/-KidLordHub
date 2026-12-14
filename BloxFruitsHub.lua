@@ -1458,22 +1458,26 @@ local function farmAoE(monsterName)
     end
     if not anchor then return end
     -- move to the area once
-    if (hrp.Position - anchor.Position).Magnitude > 80 then
-        Hub.TP(anchor.CFrame * CFrame.new(0, 8, 0))
-        task.wait(0.1)
-        hrp = Hub.getHRP()
-        if not hrp then return end
+    if (hrp.Position - anchor.Position).Magnitude > 60 then
+        Hub.TP(anchor.CFrame * CFrame.new(0, 6, 0))
+        task.wait(0.15)
     end
-    -- pull every matching mob onto the player
+    hrp = Hub.getHRP()
+    if not hrp then return end
+    hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+    -- pull every matching mob next to the player (slight offset + big hitbox so attacks connect)
     for _, enemy in pairs(Hub.getAllEnemies()) do
         local hum = enemy:FindFirstChild("Humanoid")
         local ehrp = enemy:FindFirstChild("HumanoidRootPart")
         if hum and hum.Health > 0 and ehrp and matches(enemy, monsterName) then
             pcall(function()
+                ehrp.CanCollide = false
+                if ehrp.Size.X < 20 then
+                    ehrp.Size = Vector3.new(25, 25, 25)
+                end
                 ehrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
                 ehrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
-                ehrp.CanCollide = false
-                ehrp.CFrame = hrp.CFrame * CFrame.new(0, 3, 0)
+                ehrp.CFrame = hrp.CFrame * CFrame.new(0, 0, -3)
             end)
         end
     end
@@ -1586,7 +1590,7 @@ end)
 -- Bring Mob (tight loop, keeps enemies pinned to player)
 task.spawn(function()
     while task.wait() do
-        if Settings.BringMob then
+        if Settings.BringMob and not (Settings.AoEFarm or Settings.AoEQuest) then
             local hrp = Hub.getHRP()
             if hrp then
                 for _, enemy in pairs(Hub.getAllEnemies()) do
