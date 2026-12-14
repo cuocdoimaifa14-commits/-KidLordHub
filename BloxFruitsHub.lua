@@ -1467,7 +1467,7 @@ local function nextPhaseSkill(prefix)
 end
 
 -- Combo state machine: strict sequence, one action at a time.
-local combatState = { target = nil, hpBefore = nil, confirmed = false }
+local combatState = { target = nil, hpBefore = nil, confirmed = false, since = 0 }
 local comboPhase = "Melee"
 local skillBusyUntil = 0
 
@@ -1479,6 +1479,7 @@ local function doCombo(targetHum, targetName)
         combatState.target = targetName
         combatState.hpBefore = targetHum.Health
         combatState.confirmed = false
+        combatState.since = now
         comboPhase = "Melee"
         skillBusyUntil = 0
     end
@@ -1503,8 +1504,10 @@ local function doCombo(targetHum, targetName)
         if comboPhase == "Melee" then meleeLast = now else swordLast = now end
     end
 
-    -- 2) skills one at a time (independent cooldown; don't let click block them)
-    if Settings.BHT_Skills and combatState.confirmed and now >= skillBusyUntil then
+    -- 2) skills one at a time. Use them once damage is confirmed OR after a short
+    --    grace period (so skills still fire if normal hits keep missing).
+    local canSkill = combatState.confirmed or (now - combatState.since >= 3)
+    if Settings.BHT_Skills and canSkill and now >= skillBusyUntil then
         local key = nextPhaseSkill(comboPhase)
         if key then
             Hub.pressKey(key)
@@ -1660,7 +1663,9 @@ task.spawn(function()
             local now = os.clock()
             local mLeft = math.max(0, (Settings.BHT_MeleeCD or 0.5) - (now - meleeLast))
             local sLeft = math.max(0, (Settings.BHT_SwordCD or 0.5) - (now - swordLast))
-            cdBox.Set({ Content = string.format("Melee: %.1fs   Sword: %.1fs", mLeft, sLeft) })
+            local zLeft = math.max(0, (Settings.BHT_SkillCD or 5) - (now - (skillLast[comboPhase .. "_Z"] or 0)))
+            local sk = Settings.BHT_Skills and ("sk ON (" .. comboPhase .. " Z in " .. string.format("%.0fs", zLeft) .. ")") or "sk OFF"
+            cdBox.Set({ Content = string.format("Melee: %.1fs  Sword: %.1fs  | %s", mLeft, sLeft, sk) })
         end)
     end
 end)
