@@ -2738,32 +2738,32 @@ local function clearStun()
     if not char then return end
     local hum = char:FindFirstChildOfClass("Humanoid")
     local hrp = char:FindFirstChild("HumanoidRootPart")
-    if hum then
-        pcall(function()
-            hum.PlatformStand = false
-            hum.Sit = false
-            if hum.WalkSpeed < 16 then hum.WalkSpeed = 16 end
-            if hum.JumpPower < 50 then hum.JumpPower = 50 end
-            hum:ChangeState(Enum.HumanoidStateType.GettingUp)
-            hum:ChangeState(Enum.HumanoidStateType.Running)
-        end)
-    end
-    if hrp then
-        pcall(function()
-            hrp.Anchored = false
-        end)
-    end
-    -- remove stun body movers / constraints
-    for _, v in pairs(char:GetChildren()) do
-        if v:IsA("BodyPosition") or v:IsA("BodyGyro") or v.Name:lower():find("stun")
-            or v.Name:lower():find("root") and v:IsA("WeldConstraint") then
-            pcall(function() v:Destroy() end)
+    if not hum then return end
+
+    -- only intervene when there is an actual stun symptom
+    local stunned = hum.PlatformStand or hum.Sit
+        or hum.WalkSpeed < 12
+        or hum:GetState() == Enum.HumanoidStateType.Physics
+        or (hrp and hrp.Anchored)
+    if not stunned then return end
+
+    pcall(function()
+        hum.PlatformStand = false
+        if hum.Sit then hum.Sit = false end
+        if hum.WalkSpeed < 16 then hum.WalkSpeed = 16 end
+        if hum.JumpPower < 50 then hum.JumpPower = 50 end
+        if hrp and hrp.Anchored then hrp.Anchored = false end
+        -- drop stun movers only
+        for _, v in pairs(char:GetChildren()) do
+            if v:IsA("BodyPosition") or v:IsA("BodyGyro") or v.Name:lower():find("stun") then
+                v:Destroy()
+            end
         end
-    end
+    end)
 end
 
 task.spawn(function()
-    while task.wait(0.1) do
+    while task.wait(0.15) do
         if Settings.BHT_AntiStun ~= false then pcall(clearStun) end
     end
 end)
