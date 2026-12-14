@@ -2516,6 +2516,278 @@ end)
 ]==])
 
 _load([==[
+--[[ Module: BOUNTY HUNTER TRAINING
+     FPS Boost + Combat Training (Melee/Sword) + PvP Training.
+     Self-contained; does not touch other modules. ]]
+local Hub = getgenv().BFHub
+local UI = Hub.UI
+local Settings = Hub.Settings
+local Workspace = Hub.Services.Workspace
+
+local tab = UI:addTab("Bounty")
+
+-- ===================================================================
+-- 1. FPS BOOST
+-- ===================================================================
+UI:addLabel(tab, "1. FPS BOOST")
+
+local function applyFPSBoost()
+    local Lighting = game:GetService("Lighting")
+    pcall(function()
+        Lighting.GlobalShadows = false
+        Lighting.Brightness = 1
+        Lighting.FogEnd = 100000
+        Lighting.EnvironmentDiffuseScale = 0
+        Lighting.EnvironmentSpecularScale = 0
+        Lighting.Ambient = Color3.fromRGB(90, 90, 90)
+        Lighting.OutdoorAmbient = Color3.fromRGB(90, 90, 90)
+    end)
+    for _, v in pairs(Lighting:GetChildren()) do
+        if v:IsA("PostEffect") then
+            pcall(function() v.Enabled = false end)
+        end
+    end
+    local toDelete = {}
+    for _, v in pairs(Workspace:GetDescendants()) do
+        if v:IsA("ParticleEmitter") or v:IsA("Smoke") or v:IsA("Fire") or v:IsA("Sparkles") or v:IsA("Trail") or v:IsA("Beam") then
+            pcall(function() v.Enabled = false end)
+        elseif v:IsA("Decal") then
+            pcall(function() v.Transparency = 1 end)
+        elseif v:IsA("Texture") then
+            pcall(function() v.Transparency = 1 end)
+        elseif v:IsA("BasePart") and v.Name:match("Grass|Leaf|Plant|Bush|Pebble|Grain|Petal|Pollen|Dust") then
+            table.insert(toDelete, v)
+        end
+    end
+    for _, v in ipairs(toDelete) do
+        pcall(function() v:Destroy() end)
+    end
+end
+
+UI:addToggle(tab, "FPS Boost (lowest graphics)", false, function(v) Settings.BHT_FPS = v end)
+UI:addButton(tab, "Apply FPS Boost now", function()
+    pcall(applyFPSBoost)
+    Hub.Notify("FPS Boost", "Applied low graphics.", 3)
+end)
+
+task.spawn(function()
+    while task.wait(15) do
+        if Settings.BHT_FPS then pcall(applyFPSBoost) end
+    end
+end)
+
+-- ===================================================================
+-- 2. COMBAT TRAINING (Melee + Sword)
+-- ===================================================================
+UI:addLabel(tab, "2. COMBAT TRAINING")
+UI:addParagraph(tab, "Combo order", "1) Melee   ->   2) Sword")
+
+local hakiBox = UI:addParagraph(tab, "Haki", "Buso: -   Ken: -")
+local raceBox = UI:addParagraph(tab, "Race / V4", "Race: -   V4: -   Rage: -")
+local cdBox = UI:addParagraph(tab, "Cooldowns", "Melee: ready   Sword: ready")
+
+UI:addToggle(tab, "Combat Training (Melee + Sword)", false, function(v) Settings.BHT_Combat = v end)
+UI:addSlider(tab, "Melee cooldown", 0.1, 3, 0.5, function(v) Settings.BHT_MeleeCD = v end)
+UI:addSlider(tab, "Sword cooldown", 0.1, 3, 0.5, function(v) Settings.BHT_SwordCD = v end)
+UI:addToggle(tab, "Auto Buso (during training)", false, function(v) Settings.BHT_AutoBuso = v end)
+UI:addToggle(tab, "Auto Ken (during training)", false, function(v) Settings.BHT_AutoKen = v end)
+
+local meleeLast, swordLast = 0, 0
+
+local function equipTool(tip)
+    local char = Hub.getCharacter()
+    local bp = Hub.Player and Hub.Player.Backpack
+    if not char or not bp or not char:FindFirstChild("Humanoid") then return nil end
+    local held = char:FindFirstChildOfClass("Tool")
+    if held and held.ToolTip == tip then return held end
+    for _, v in pairs(bp:GetChildren()) do
+        if v:IsA("Tool") and v.ToolTip == tip then
+            char.Humanoid:EquipTool(v)
+            return v
+        end
+    end
+    return nil
+end
+
+task.spawn(function()
+    while task.wait() do
+        if Settings.BHT_Combat then
+            pcall(function()
+                local now = os.clock()
+                local mcd = Settings.BHT_MeleeCD or 0.5
+                local scd = Settings.BHT_SwordCD or 0.5
+                if now - meleeLast >= mcd then
+                    if equipTool("Melee") then
+                        Hub.Click()
+                        meleeLast = now
+                    end
+                elseif now - swordLast >= scd then
+                    if equipTool("Sword") then
+                        Hub.Click()
+                        swordLast = now
+                    end
+                end
+                if Settings.BHT_AutoBuso then
+                    local char = Hub.getCharacter()
+                    if char and not char:FindFirstChild("HasBuso") then Hub.Invoke("Buso") end
+                end
+                if Settings.BHT_AutoKen then
+                    local char = Hub.getCharacter()
+                    if char and not (char:FindFirstChild("HasKen") or char:FindFirstChild("Ken")) then Hub.pressKey("T") end
+                end
+            end)
+        end
+        task.wait(0.05)
+    end
+end)
+
+-- V4 rage scan (best-effort, cached)
+local rageValue = nil
+local function readV4Rage()
+    if rageValue and rageValue.Parent then return rageValue.Value end
+    rageValue = nil
+    local function scan(root)
+        if not root then return end
+        for _, v in pairs(root:GetDescendants()) do
+            if v:IsA("NumberValue") and v.Name:lower():find("rage") then
+                rageValue = v
+                return
+            end
+        end
+    end
+    scan(Hub.getCharacter())
+    scan(Hub.Player and Hub.Player.PlayerGui)
+    return rageValue and rageValue.Value or nil
+end
+
+task.spawn(function()
+    local rageTimer = 0
+    while task.wait(0.5) do
+        pcall(function()
+            local char = Hub.getCharacter()
+            local buso = (char and char:FindFirstChild("HasBuso")) and "ON" or "off"
+            local ken = (char and (char:FindFirstChild("HasKen") or char:FindFirstChild("Ken"))) and "ON" or "off"
+            hakiBox.Set({ Content = "Buso: " .. buso .. "   Ken: " .. ken })
+
+            local v4 = (char and char:FindFirstChild("RaceTransformed")) and "V4 ACTIVE" or "inactive"
+            rageTimer = rageTimer + 0.5
+            local rage = "-"
+            if rageTimer >= 3 then
+                rageTimer = 0
+                local r = readV4Rage()
+                if r then rage = tostring(math.floor(r)) end
+            end
+            raceBox.Set({ Content = "Race: " .. Hub.getRaceName() .. " V" .. tostring(Hub.getRaceVersion()) .. "   " .. v4 .. "   Rage: " .. rage })
+
+            local now = os.clock()
+            local mLeft = math.max(0, (Settings.BHT_MeleeCD or 0.5) - (now - meleeLast))
+            local sLeft = math.max(0, (Settings.BHT_SwordCD or 0.5) - (now - swordLast))
+            cdBox.Set({ Content = string.format("Melee: %.1fs   Sword: %.1fs", mLeft, sLeft) })
+        end)
+    end
+end)
+
+-- ===================================================================
+-- 3. PVP TRAINING
+-- ===================================================================
+UI:addLabel(tab, "3. PVP TRAINING")
+
+local pvpBox = UI:addParagraph(tab, "PvP", "Level check: -")
+local sessionBox = UI:addParagraph(tab, "Session (5 min)", "Not started")
+
+local pvpSession = { active = false, start = 0, deaths = 0, bounty0 = nil, lastDead = false }
+
+local function getBounty()
+    local ls = Hub.Player and Hub.Player:FindFirstChild("leaderstats")
+    local b = ls and ls:FindFirstChild("Bounty")
+    if b then return b.Value end
+    local data = Hub.getData()
+    if data then
+        local b2 = data:FindFirstChild("Bounty")
+        if b2 then return b2.Value end
+    end
+    return nil
+end
+
+local function isSafeZone()
+    local safe = false
+    pcall(function()
+        local pg = Hub.Player.PlayerGui
+        for _, v in pairs(pg:GetDescendants()) do
+            if v:IsA("TextLabel") and v.Text:lower():find("safe zone", 1, true) then
+                safe = true
+                break
+            end
+        end
+    end)
+    return safe
+end
+
+local function refreshPvPInfo()
+    pcall(function()
+        local lvl = Hub.getLevel()
+        local lvlOk = lvl >= 2000
+        local safe = isSafeZone()
+        pvpBox.Set({ Content = string.format("Level: %d (%s)   SafeZone: %s", lvl, lvlOk and "OK" or "need 2000+", safe and "YES" or "no") })
+    end)
+end
+refreshPvPInfo()
+
+UI:addToggle(tab, "PvP Training (track session)", false, function(v)
+    if v then
+        local lvl = Hub.getLevel()
+        if lvl < 2000 then
+            Hub.Notify("PvP Training", "Requires level 2000+ (you: " .. lvl .. ")", 5)
+            return
+        end
+        if isSafeZone() then
+            Hub.Notify("PvP Training", "You are in a Safe Zone.", 5)
+        end
+        pvpSession.active = true
+        pvpSession.start = os.clock()
+        pvpSession.deaths = 0
+        pvpSession.bounty0 = getBounty()
+        pvpSession.lastDead = false
+        Hub.Notify("PvP Training", "Session started (5 min).", 3)
+    else
+        pvpSession.active = false
+    end
+    Settings.BHT_PvP = v
+end)
+
+UI:addButton(tab, "Re-check Level / SafeZone", refreshPvPInfo)
+
+task.spawn(function()
+    while task.wait(1) do
+        if pvpSession.active then
+            pcall(function()
+                local char = Hub.getCharacter()
+                local hum = char and char:FindFirstChild("Humanoid")
+                local dead = (not hum) or hum.Health <= 0
+                if dead and not pvpSession.lastDead then
+                    pvpSession.deaths = pvpSession.deaths + 1
+                end
+                pvpSession.lastDead = dead
+
+                local elapsed = os.clock() - pvpSession.start
+                local bounty = getBounty()
+                local delta = (bounty and pvpSession.bounty0) and (bounty - pvpSession.bounty0) or 0
+                sessionBox.Set({ Content = string.format("%d:%02d  Deaths: %d  Bounty d: %+d", math.floor(elapsed / 60), math.floor(elapsed % 60), pvpSession.deaths, delta) })
+
+                if elapsed >= 300 then
+                    Hub.Notify("PvP 5-min report", string.format("Deaths: %d  Bounty d: %+d", pvpSession.deaths, delta), 8)
+                    pvpSession.start = os.clock()
+                    pvpSession.deaths = 0
+                    pvpSession.bounty0 = bounty
+                end
+            end)
+        end
+    end
+end)
+
+]==])
+
+_load([==[
 --[[ Module 12: SETTINGS & UI — config, scale, theme, fps, error log, stats, player mods ]]
 local Hub = getgenv().BFHub
 local UI = Hub.UI
