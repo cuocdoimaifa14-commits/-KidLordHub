@@ -2645,28 +2645,49 @@ local function useSkills(prefix)
     end
 end
 
--- Melee first, then Sword, respecting cooldowns (+ skills)
-local function doCombo()
+-- Normal attack first; skills only after damage is confirmed on the target.
+local combatState = { target = nil, hpBefore = nil, confirmed = false }
+local function doCombo(targetHum, targetName)
+    if not targetHum then return nil end
     local now = os.clock()
+
+    -- reset tracking when the target changes
+    if combatState.target ~= targetName then
+        combatState.target = targetName
+        combatState.hpBefore = targetHum.Health
+        combatState.confirmed = false
+    end
+    -- did the previous normal attack deal damage?
+    if combatState.hpBefore and targetHum.Health < combatState.hpBefore then
+        combatState.confirmed = true
+    end
+
     local mcd = Settings.BHT_MeleeCD or 0.5
     local scd = Settings.BHT_SwordCD or 0.5
+    local used = nil
+
+    -- normal attacks only (melee first, then sword)
     if now - meleeLast >= mcd then
         if equipTool("Melee") then
+            combatState.hpBefore = targetHum.Health
             Hub.Click()
-            if Settings.BHT_Skills then useSkills("Melee") end
             meleeLast = now
-            return "Melee"
+            used = "Melee"
         end
-    end
-    if now - swordLast >= scd then
+    elseif now - swordLast >= scd then
         if equipTool("Sword") then
+            combatState.hpBefore = targetHum.Health
             Hub.Click()
-            if Settings.BHT_Skills then useSkills("Sword") end
             swordLast = now
-            return "Sword"
+            used = "Sword"
         end
     end
-    return nil
+
+    -- combo skills only once normal hits have landed damage
+    if used and combatState.confirmed and Settings.BHT_Skills then
+        useSkills(used)
+    end
+    return used
 end
 
 local function doHaki()
@@ -2676,11 +2697,31 @@ local function doHaki()
     if Settings.BHT_AutoKen and not (char:FindFirstChild("HasKen") or char:FindFirstChild("Ken")) then Hub.pressKey("T") end
 end
 
+-- Unseat: press Space when stuck sitting on a chair/seat
+UI:addToggle(tab, "Auto Unseat (Space)", true, function(v) Settings.BHT_Unseat = v end)
+task.spawn(function()
+    while task.wait(0.3) do
+        if Settings.BHT_Unseat ~= false then
+            pcall(function()
+                local char = Hub.getCharacter()
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                if hum and hum.Sit then
+                    Hub.pressKey("Space", 0.1)
+                end
+            end)
+        end
+    end
+end)
+
 task.spawn(function()
     while task.wait() do
         if Settings.BHT_Combat then
             pcall(function()
-                doCombo()
+                local enemy = Hub.nearestEnemy(nil)
+                local hum = enemy and enemy:FindFirstChildOfClass("Humanoid")
+                if hum then
+                    doCombo(hum, enemy.Name)
+                end
                 doHaki()
             end)
         end
@@ -2793,25 +2834,36 @@ local function getPlayerLevel(plr)
     return lvl and lvl.Value or 0
 end
 
--- nearest opponent OUTSIDE safe zone, level >= 2000, not blacklisted
+local lockedOpponent = nil
+
+local function isValidTarget(plr, hrp)
+    if not plr or plr == Hub.Player then return false end
+    local char = plr.Character
+    local phrp = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChild("Humanoid")
+    if not (phrp and hum and hum.Health > 0) then return false end
+    if getPlayerLevel(plr) < 2000 then return false end
+    if isInSafeZone(char) then return false end
+    if isBlacklisted(plr) then return false end
+    return true, (phrp.Position - hrp.Position).Magnitude
+end
+
+-- nearest opponent OUTSIDE safe zone, level >= 2000, not blacklisted.
+-- Keeps the current target locked until it dies / becomes invalid.
 local function getOpponent()
     local hrp = Hub.getHRP()
     if not hrp then return nil end
+    if lockedOpponent then
+        local ok, d = isValidTarget(lockedOpponent, hrp)
+        if ok then return lockedOpponent, d end
+        lockedOpponent = nil
+    end
     local best, bestDist = nil, math.huge
     for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= Hub.Player then
-            local char = plr.Character
-            local phrp = char and char:FindFirstChild("HumanoidRootPart")
-            local hum = char and char:FindFirstChild("Humanoid")
-            if phrp and hum and hum.Health > 0
-                and getPlayerLevel(plr) >= 2000
-                and not isInSafeZone(char)
-                and not isBlacklisted(plr) then
-                local d = (phrp.Position - hrp.Position).Magnitude
-                if d < bestDist then best, bestDist = plr, d end
-            end
-        end
+        local ok, d = isValidTarget(plr, hrp)
+        if ok and d < bestDist then best, bestDist = plr, d end
     end
+    lockedOpponent = best
     return best, bestDist
 end
 
@@ -2980,8 +3032,8 @@ task.spawn(function()
                         else
                             targetBox.Set({ Content = string.format("%s  [%d studs]", target.Name, math.floor(dist or 0)) })
                             followAim(target)
-                            if dist and dist < 12 then
-                                doCombo()
+                            if dist and dist < 12 and thum then
+                                doCombo(thum, target.Name)
                                 doHaki()
                             end
                         end
