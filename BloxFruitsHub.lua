@@ -5,7 +5,7 @@ local function _load(src) loadstring(src)() end
 
 _load([==[
 --[[ ============================================================
-    BLOX FRUITS HUB — CORE
+    KIDLORDHUB — CORE
     Shared services, helpers, data, settings, UI framework.
     This file defines getgenv().BFHub and must load before modules.
    ============================================================ ]]
@@ -24,12 +24,13 @@ local RunService         = game:GetService("RunService")
 local StarterGui         = game:GetService("StarterGui")
 local HttpService        = game:GetService("HttpService")
 local CoreGui            = game:GetService("CoreGui")
+local UserInputService   = game:GetService("UserInputService")
 
 Hub.Services = {
     Players = Players, ReplicatedStorage = ReplicatedStorage, Workspace = Workspace,
     TweenService = TweenService, VirtualInputManager = VirtualInputManager,
     VirtualUser = VirtualUser, RunService = RunService, StarterGui = StarterGui,
-    HttpService = HttpService,
+    HttpService = HttpService, UserInputService = UserInputService,
 }
 
 local Player = Players.LocalPlayer
@@ -63,7 +64,7 @@ end
 function Hub.Notify(title, text, duration)
     pcall(function()
         StarterGui:SetCore("SendNotification", {
-            Title = title or "BF Hub", Text = text or "", Duration = duration or 4,
+            Title = title or "KidlordHub", Text = text or "", Duration = duration or 4,
         })
     end)
 end
@@ -418,23 +419,53 @@ Hub.Data.RaidChips = { "Flame", "Ice", "Quake", "Light", "Dark", "Spider", "Rumb
 local UI = {}
 Hub.UI = UI
 
-UI.controls = {}      -- { parent, holder, text } for search
+UI.controls = {}      -- { parent, holder, label, section, button, switch, text }
+UI.errorLog = {}
+UI.currentTheme = "dark"
+UI.collapsed = false
+
+-- Logo: upload the PNG to Roblox as a Decal/Image, paste the asset ID below.
+UI.Logo = {
+    AssetId = 80218380875951, -- Roblox Decal/Image asset ID
+    Url = "https://i.ibb.co/23Z93p0G/Bi-u-t-ng-v-ng-mi-n-Kidlord-Hub-r-c-ng.png",
+}
+
 UI.theme = {
     dark = {
-        bg = Color3.fromRGB(22, 22, 32), bar = Color3.fromRGB(32, 32, 46),
-        holder = Color3.fromRGB(38, 38, 52), accent = Color3.fromRGB(70, 120, 220),
-        text = Color3.fromRGB(255, 255, 255), sub = Color3.fromRGB(170, 170, 190),
-        green = Color3.fromRGB(60, 200, 100), tabInactive = Color3.fromRGB(40, 40, 56),
+        bg       = Color3.fromRGB(8, 12, 24),
+        bg2      = Color3.fromRGB(16, 26, 46),
+        bar      = Color3.fromRGB(13, 20, 36),
+        holder   = Color3.fromRGB(20, 30, 52),
+        holder2  = Color3.fromRGB(28, 40, 66),
+        accent   = Color3.fromRGB(59, 130, 246),
+        cyan     = Color3.fromRGB(34, 211, 238),
+        gold     = Color3.fromRGB(245, 197, 24),
+        text     = Color3.fromRGB(240, 245, 255),
+        sub      = Color3.fromRGB(140, 158, 184),
+        green    = Color3.fromRGB(52, 211, 153),
+        red      = Color3.fromRGB(248, 113, 113),
+        tabInactive = Color3.fromRGB(20, 30, 52),
+        outline  = Color3.fromRGB(44, 62, 96),
+        knobOff  = Color3.fromRGB(84, 100, 128),
     },
     light = {
-        bg = Color3.fromRGB(240, 240, 245), bar = Color3.fromRGB(220, 220, 230),
-        holder = Color3.fromRGB(230, 230, 238), accent = Color3.fromRGB(60, 110, 220),
-        text = Color3.fromRGB(30, 30, 40), sub = Color3.fromRGB(90, 90, 110),
-        green = Color3.fromRGB(40, 170, 90), tabInactive = Color3.fromRGB(205, 205, 218),
+        bg       = Color3.fromRGB(236, 240, 247),
+        bg2      = Color3.fromRGB(222, 230, 242),
+        bar      = Color3.fromRGB(226, 232, 242),
+        holder   = Color3.fromRGB(233, 239, 248),
+        holder2  = Color3.fromRGB(222, 230, 242),
+        accent   = Color3.fromRGB(37, 99, 235),
+        cyan     = Color3.fromRGB(8, 145, 178),
+        gold     = Color3.fromRGB(202, 160, 12),
+        text     = Color3.fromRGB(15, 23, 42),
+        sub      = Color3.fromRGB(71, 85, 105),
+        green    = Color3.fromRGB(16, 185, 129),
+        red      = Color3.fromRGB(220, 38, 38),
+        tabInactive = Color3.fromRGB(214, 222, 234),
+        outline  = Color3.fromRGB(188, 200, 218),
+        knobOff  = Color3.fromRGB(160, 174, 192),
     },
 }
-UI.currentTheme = "dark"
-UI.errorLog = {}
 
 function UI:logError(source, err)
     table.insert(UI.errorLog, { source = source, err = tostring(err), time = os.time() })
@@ -443,35 +474,6 @@ end
 
 function UI:getTheme()
     return UI.theme[UI.currentTheme] or UI.theme.dark
-end
-
-function UI:applyTheme()
-    local t = self:getTheme()
-    if self.Main then self.Main.BackgroundColor3 = t.bg end
-    if self.TitleBar then self.TitleBar.BackgroundColor3 = t.bar end
-    if self.TabBar then self.TabBar.BackgroundColor3 = t.bar end
-    if self.TitleText then self.TitleText.TextColor3 = t.text end
-    if self.FPSLabel then self.FPSLabel.TextColor3 = t.sub end
-    if self.SearchBox then
-        self.SearchBox.BackgroundColor3 = t.holder
-        self.SearchBox.TextColor3 = t.text
-        self.SearchBox.PlaceholderColor3 = t.sub
-    end
-    for _, ctrl in ipairs(self.controls) do
-        pcall(function()
-            if ctrl.holder and ctrl.holder:IsA("Frame") then
-                ctrl.holder.BackgroundColor3 = t.holder
-            end
-            if ctrl.label and ctrl.label:IsA("TextLabel") then
-                ctrl.label.TextColor3 = t.text
-            end
-        end)
-    end
-    for _, b in ipairs(self.tabButtons or {}) do
-        pcall(function()
-            b.TextColor3 = t.text
-        end)
-    end
 end
 
 function UI:setTheme(name)
@@ -483,11 +485,90 @@ function UI:toggleTheme()
     self:setTheme(self.currentTheme == "dark" and "light" or "dark")
 end
 
+function UI:applyTheme()
+    local t = self:getTheme()
+    if self.Main then
+        self.Main.BackgroundColor3 = t.bg
+        local g = self.Main:FindFirstChild("BgGradient")
+        if g then
+            g.Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, t.bg), ColorSequenceKeypoint.new(1, t.bg2) })
+        end
+    end
+    if self.TitleBar then self.TitleBar.BackgroundColor3 = t.bar end
+    if self.TabBar then self.TabBar.BackgroundColor3 = t.bar end
+    if self.TitleText then self.TitleText.TextColor3 = t.gold end
+    if self.FPSLabel then self.FPSLabel.TextColor3 = t.sub end
+    if self.ThemeBtn then
+        self.ThemeBtn.BackgroundColor3 = t.holder2
+        self.ThemeBtn.TextColor3 = t.text
+    end
+    if self.SearchBox then
+        self.SearchBox.BackgroundColor3 = t.holder2
+        self.SearchBox.TextColor3 = t.text
+        self.SearchBox.PlaceholderColor3 = t.sub
+    end
+    for _, ctrl in ipairs(self.controls) do
+        pcall(function()
+            if ctrl.holder then
+                ctrl.holder.BackgroundColor3 = t.holder
+                local stroke = ctrl.holder:FindFirstChild("Outline")
+                if stroke then stroke.Color = t.outline end
+            end
+            if ctrl.label then
+                ctrl.label.TextColor3 = ctrl.section and t.gold or t.text
+            end
+            if ctrl.button then
+                ctrl.button.BackgroundColor3 = t.accent
+            end
+        end)
+    end
+    for _, b in ipairs(self.tabButtons or {}) do
+        pcall(function() b.BackgroundColor3 = t.tabInactive end)
+    end
+    if self.activeTabBtn then self.activeTabBtn.BackgroundColor3 = t.accent end
+end
+
+-- Build a circular avatar (logo image or gold "K" fallback)
+function UI:createAvatar(parent, size)
+    local t = self:getTheme()
+    local avatar = Instance.new("ImageLabel")
+    avatar.Size = UDim2.new(0, size, 0, size)
+    avatar.BackgroundColor3 = Color3.fromRGB(20, 30, 52)
+    avatar.BorderSizePixel = 0
+    avatar.Image = ""
+    avatar.ScaleType = Enum.ScaleType.Crop
+    if UI.Logo.AssetId then
+        avatar.Image = "rbxassetid://" .. tostring(UI.Logo.AssetId)
+    end
+    avatar.Parent = parent
+    Instance.new("UICorner", avatar).CornerRadius = UDim.new(1, 0)
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Name = "Outline"
+    stroke.Thickness = 2
+    stroke.Color = t.gold
+    stroke.Parent = avatar
+
+    if not UI.Logo.AssetId then
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.new(1, 0, 1, 0)
+        lbl.BackgroundTransparency = 1
+        lbl.Font = Enum.Font.GothamBlack
+        lbl.TextSize = math.floor(size * 0.42)
+        lbl.TextColor3 = t.gold
+        lbl.Text = "K"
+        lbl.Parent = avatar
+    end
+
+    return avatar
+end
+
 function UI:create()
     local ScreenGui = Instance.new("ScreenGui")
-    ScreenGui.Name = "BFHub"
+    ScreenGui.Name = "KidlordHub"
     ScreenGui.ResetOnSpawn = false
     ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    ScreenGui.IgnoreGuiInset = true
     pcall(function() ScreenGui.Parent = CoreGui end)
     if not ScreenGui.Parent then ScreenGui.Parent = Player:WaitForChild("PlayerGui") end
     self.ScreenGui = ScreenGui
@@ -496,77 +577,103 @@ function UI:create()
     self.UIScale.Scale = 1
     self.UIScale.Parent = ScreenGui
 
+    -- CanvasGroup for smooth fade on collapse
+    local MainCanvas = Instance.new("CanvasGroup")
+    MainCanvas.Size = UDim2.new(0, 540, 0, 560)
+    MainCanvas.Position = UDim2.new(0.5, -270, 0.5, -280)
+    MainCanvas.BackgroundTransparency = 1
+    MainCanvas.GroupTransparency = 0
+    MainCanvas.Parent = ScreenGui
+    self.MainCanvas = MainCanvas
+
     local Main = Instance.new("Frame")
     Main.Name = "Main"
-    Main.Size = UDim2.new(0, 520, 0, 560)
-    Main.Position = UDim2.new(0.5, -260, 0.5, -280)
+    Main.Size = UDim2.new(1, 0, 1, 0)
     Main.BackgroundColor3 = self:getTheme().bg
     Main.BorderSizePixel = 0
-    Main.Parent = ScreenGui
+    Main.Parent = MainCanvas
     self.Main = Main
-    Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 8)
+    local corner = Instance.new("UICorner", Main)
+    corner.CornerRadius = UDim.new(0, 16)
+
+    local grad = Instance.new("UIGradient")
+    grad.Name = "BgGradient"
+    grad.Rotation = 45
+    grad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, self:getTheme().bg),
+        ColorSequenceKeypoint.new(1, self:getTheme().bg2),
+    })
+    grad.Parent = Main
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Thickness = 1
+    stroke.Color = self:getTheme().outline
+    stroke.Parent = Main
 
     -- Title bar
     local TitleBar = Instance.new("Frame")
-    TitleBar.Size = UDim2.new(1, 0, 0, 42)
+    TitleBar.Size = UDim2.new(1, 0, 0, 52)
     TitleBar.BackgroundColor3 = self:getTheme().bar
     TitleBar.BorderSizePixel = 0
     TitleBar.Parent = Main
     self.TitleBar = TitleBar
     local tc = Instance.new("UICorner", TitleBar)
-    tc.CornerRadius = UDim.new(0, 8)
+    tc.CornerRadius = UDim.new(0, 16)
+
+    local Avatar = self:createAvatar(TitleBar, 36)
+    Avatar.Position = UDim2.new(0, 12, 0, 8)
+    self.Avatar = Avatar
 
     local TitleText = Instance.new("TextLabel")
-    TitleText.Size = UDim2.new(0, 220, 1, 0)
-    TitleText.Position = UDim2.new(0, 14, 0, 0)
+    TitleText.Size = UDim2.new(0, 200, 1, 0)
+    TitleText.Position = UDim2.new(0, 56, 0, 0)
     TitleText.BackgroundTransparency = 1
-    TitleText.Font = Enum.Font.GothamBold
-    TitleText.TextSize = 15
-    TitleText.TextColor3 = self:getTheme().text
+    TitleText.Font = Enum.Font.GothamBlack
+    TitleText.TextSize = 18
+    TitleText.TextColor3 = self:getTheme().gold
     TitleText.TextXAlignment = Enum.TextXAlignment.Left
-    TitleText.Text = "Blox Fruits Hub"
+    TitleText.Text = "KidlordHub"
     TitleText.Parent = TitleBar
     self.TitleText = TitleText
 
-    -- FPS label
     local FPSLabel = Instance.new("TextLabel")
-    FPSLabel.Size = UDim2.new(0, 70, 1, 0)
-    FPSLabel.Position = UDim2.new(1, -240, 0, 0)
+    FPSLabel.Size = UDim2.new(0, 64, 1, 0)
+    FPSLabel.Position = UDim2.new(1, -200, 0, 0)
     FPSLabel.BackgroundTransparency = 1
     FPSLabel.Font = Enum.Font.Gotham
-    FPSLabel.TextSize = 12
+    FPSLabel.TextSize = 11
     FPSLabel.TextColor3 = self:getTheme().sub
     FPSLabel.TextXAlignment = Enum.TextXAlignment.Right
     FPSLabel.Text = "FPS: --"
     FPSLabel.Parent = TitleBar
     self.FPSLabel = FPSLabel
 
-    -- Theme toggle
     local ThemeBtn = Instance.new("TextButton")
-    ThemeBtn.Size = UDim2.new(0, 70, 0, 28)
-    ThemeBtn.Position = UDim2.new(1, -230, 0, 7)
-    ThemeBtn.BackgroundColor3 = self:getTheme().holder
+    ThemeBtn.Size = UDim2.new(0, 62, 0, 30)
+    ThemeBtn.Position = UDim2.new(1, -190, 0, 11)
+    ThemeBtn.BackgroundColor3 = self:getTheme().holder2
     ThemeBtn.BorderSizePixel = 0
-    ThemeBtn.Font = Enum.Font.Gotham
+    ThemeBtn.Font = Enum.Font.GothamBold
     ThemeBtn.TextSize = 12
     ThemeBtn.TextColor3 = self:getTheme().text
     ThemeBtn.Text = "Theme"
     ThemeBtn.Parent = TitleBar
-    Instance.new("UICorner", ThemeBtn).CornerRadius = UDim.new(0, 6)
+    self.ThemeBtn = ThemeBtn
+    Instance.new("UICorner", ThemeBtn).CornerRadius = UDim.new(0, 8)
     ThemeBtn.MouseButton1Click:Connect(function() self:toggleTheme() end)
 
-    -- Close button
     local CloseBtn = Instance.new("TextButton")
     CloseBtn.Size = UDim2.new(0, 30, 0, 30)
-    CloseBtn.Position = UDim2.new(1, -36, 0, 6)
-    CloseBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+    CloseBtn.Position = UDim2.new(1, -120, 0, 11)
+    CloseBtn.BackgroundColor3 = self:getTheme().red
     CloseBtn.BorderSizePixel = 0
     CloseBtn.Font = Enum.Font.GothamBold
-    CloseBtn.TextSize = 15
+    CloseBtn.TextSize = 14
     CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
     CloseBtn.Text = "X"
     CloseBtn.Parent = TitleBar
-    Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 6)
+    self.CloseBtn = CloseBtn
+    Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 8)
     CloseBtn.MouseButton1Click:Connect(function() ScreenGui:Destroy() end)
 
     -- Draggable
@@ -575,7 +682,7 @@ function UI:create()
         if input.UserInputType == Enum.UserInputType.MouseButton1 then
             dragging = true
             dragStart = input.Position
-            startPos = Main.Position
+            startPos = MainCanvas.Position
             local conn
             conn = input.Changed:Connect(function()
                 if input.UserInputState == Enum.UserInputState.End then
@@ -588,15 +695,15 @@ function UI:create()
     TitleBar.InputChanged:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseMovement and dragging then
             local delta = input.Position - dragStart
-            Main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+            MainCanvas.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
         end
     end)
 
     -- Search box
     local SearchBox = Instance.new("TextBox")
-    SearchBox.Size = UDim2.new(1, -20, 0, 28)
-    SearchBox.Position = UDim2.new(0, 10, 0, 48)
-    SearchBox.BackgroundColor3 = self:getTheme().holder
+    SearchBox.Size = UDim2.new(1, -24, 0, 32)
+    SearchBox.Position = UDim2.new(0, 12, 0, 58)
+    SearchBox.BackgroundColor3 = self:getTheme().holder2
     SearchBox.BorderSizePixel = 0
     SearchBox.Font = Enum.Font.Gotham
     SearchBox.TextSize = 13
@@ -605,24 +712,36 @@ function UI:create()
     SearchBox.PlaceholderText = "Search functions..."
     SearchBox.Text = ""
     SearchBox.Parent = Main
-    Instance.new("UICorner", SearchBox).CornerRadius = UDim.new(0, 6)
     self.SearchBox = SearchBox
+    Instance.new("UICorner", SearchBox).CornerRadius = UDim.new(0, 10)
     SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
         self:applySearch(SearchBox.Text)
     end)
 
-    -- Tab bar
-    local TabBar = Instance.new("Frame")
-    TabBar.Size = UDim2.new(1, 0, 0, 30)
-    TabBar.Position = UDim2.new(0, 0, 0, 82)
+    -- Tab bar (horizontal scroll — fixes overflow)
+    local TabBar = Instance.new("ScrollingFrame")
+    TabBar.Size = UDim2.new(1, 0, 0, 38)
+    TabBar.Position = UDim2.new(0, 0, 0, 96)
     TabBar.BackgroundColor3 = self:getTheme().bar
     TabBar.BorderSizePixel = 0
+    TabBar.ScrollingDirection = Enum.ScrollingDirection.X
+    TabBar.ScrollBarThickness = 0
+    TabBar.AutomaticCanvasSize = Enum.AutomaticSize.X
+    TabBar.CanvasSize = UDim2.new(0, 0, 0, 0)
     TabBar.Parent = Main
     self.TabBar = TabBar
+    local tbCorner = Instance.new("UICorner", TabBar)
+    tbCorner.CornerRadius = UDim.new(0, 8)
+    local tabList = Instance.new("UIListLayout")
+    tabList.FillDirection = Enum.FillDirection.Horizontal
+    tabList.SortOrder = Enum.SortOrder.LayoutOrder
+    tabList.Padding = UDim.new(0, 6)
+    tabList.VerticalAlignment = Enum.VerticalAlignment.Center
+    tabList.Parent = TabBar
 
     local Content = Instance.new("Frame")
-    Content.Size = UDim2.new(1, -20, 1, -122)
-    Content.Position = UDim2.new(0, 10, 0, 118)
+    Content.Size = UDim2.new(1, -24, 1, -142)
+    Content.Position = UDim2.new(0, 12, 0, 140)
     Content.BackgroundTransparency = 1
     Content.Parent = Main
     self.Content = Content
@@ -630,6 +749,36 @@ function UI:create()
     self.tabs = {}
     self.tabButtons = {}
     self.currentTab = nil
+    self.activeTabBtn = nil
+
+    -- Avatar dock (collapsed state)
+    local Dock = Instance.new("TextButton")
+    Dock.Size = UDim2.new(0, 58, 0, 58)
+    Dock.Position = UDim2.new(0, 16, 0, 16)
+    Dock.BackgroundTransparency = 1
+    Dock.Text = ""
+    Dock.AutoButtonColor = false
+    Dock.Visible = false
+    Dock.Parent = ScreenGui
+    self.AvatarDock = Dock
+    self.DockAvatar = self:createAvatar(Dock, 58)
+    self.DockAvatar.Position = UDim2.new(0, 0, 0, 0)
+    local dockScale = Instance.new("UIScale")
+    dockScale.Scale = 1
+    dockScale.Parent = Dock
+    self.DockScale = dockScale
+
+    Dock.MouseButton1Click:Connect(function()
+        self:expand()
+    end)
+
+    -- Home key toggles collapse
+    UserInputService.InputBegan:Connect(function(input, gpe)
+        if gpe then return end
+        if input.KeyCode == Enum.KeyCode.Home then
+            self:toggleCollapsed()
+        end
+    end)
 
     self:startFPS()
 end
@@ -649,17 +798,49 @@ function UI:startFPS()
     end)
 end
 
+function UI:toggleCollapsed()
+    if self.collapsed then
+        self:expand()
+    else
+        self:collapse()
+    end
+end
+
+function UI:collapse()
+    self.collapsed = true
+    local canvas = self.MainCanvas
+    local dock = self.AvatarDock
+    dock.Visible = true
+    self.DockScale.Scale = 0.6
+    TweenService:Create(self.DockScale, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+    TweenService:Create(canvas, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 1 }):Play()
+    task.delay(0.2, function()
+        canvas.Visible = false
+    end)
+end
+
+function UI:expand()
+    self.collapsed = false
+    local canvas = self.MainCanvas
+    local dock = self.AvatarDock
+    dock.Visible = false
+    canvas.Visible = true
+    canvas.GroupTransparency = 1
+    TweenService:Create(canvas, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 0 }):Play()
+end
+
 function UI:addTab(name)
+    local t = self:getTheme()
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(0, 74, 1, 0)
-    btn.Position = UDim2.new(0, #self.tabButtons * 75, 0, 0)
-    btn.BackgroundColor3 = self:getTheme().tabInactive
+    btn.Size = UDim2.new(0, 70, 0, 28)
+    btn.BackgroundColor3 = t.tabInactive
     btn.BorderSizePixel = 0
-    btn.Font = Enum.Font.Gotham
+    btn.Font = Enum.Font.GothamBold
     btn.TextSize = 12
-    btn.TextColor3 = self:getTheme().text
+    btn.TextColor3 = t.text
     btn.Text = name
     btn.Parent = self.TabBar
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
     table.insert(self.tabButtons, btn)
 
     local tabFrame = Instance.new("ScrollingFrame")
@@ -667,14 +848,14 @@ function UI:addTab(name)
     tabFrame.BackgroundTransparency = 1
     tabFrame.BorderSizePixel = 0
     tabFrame.ScrollBarThickness = 4
-    tabFrame.ScrollBarImageColor3 = self:getTheme().accent
+    tabFrame.ScrollBarImageColor3 = t.cyan
     tabFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
     tabFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
     tabFrame.Visible = false
     tabFrame.Parent = self.Content
     local layout = Instance.new("UIListLayout")
     layout.SortOrder = Enum.SortOrder.LayoutOrder
-    layout.Padding = UDim.new(0, 5)
+    layout.Padding = UDim.new(0, 6)
     layout.Parent = tabFrame
 
     self.tabs[name] = tabFrame
@@ -683,9 +864,10 @@ function UI:addTab(name)
         for _, f in pairs(self.tabs) do f.Visible = false end
         tabFrame.Visible = true
         self.currentTab = name
-        local t = self:getTheme()
-        for _, b in ipairs(self.tabButtons) do b.BackgroundColor3 = t.tabInactive end
-        btn.BackgroundColor3 = t.accent
+        self.activeTabBtn = btn
+        local tt = self:getTheme()
+        for _, b in ipairs(self.tabButtons) do b.BackgroundColor3 = tt.tabInactive end
+        btn.BackgroundColor3 = tt.accent
         self:applySearch(self.SearchBox and self.SearchBox.Text or "")
     end)
     return tabFrame
@@ -693,9 +875,10 @@ end
 
 function UI:applySearch(query)
     query = (query or ""):lower()
+    local current = self.currentTab and self.tabs[self.currentTab]
     for _, ctrl in ipairs(self.controls) do
         pcall(function()
-            if not ctrl.holder then return end
+            if not ctrl.holder or ctrl.parent ~= current then return end
             local show = true
             if query ~= "" then
                 show = ctrl.text and ctrl.text:lower():find(query, 1, true) ~= nil
@@ -705,110 +888,148 @@ function UI:applySearch(query)
     end
 end
 
-function UI:_register(parent, holder, label, text)
-    table.insert(self.controls, { parent = parent, holder = holder, label = label, text = text })
+function UI:_register(rec)
+    table.insert(self.controls, rec)
 end
 
 function UI:addLabel(parent, text)
+    local t = self:getTheme()
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, 0, 0, 18)
+    lbl.Size = UDim2.new(1, 0, 0, 20)
     lbl.BackgroundTransparency = 1
-    lbl.Font = Enum.Font.GothamBold
+    lbl.Font = Enum.Font.GothamBlack
     lbl.TextSize = 13
-    lbl.TextColor3 = self:getTheme().sub
+    lbl.TextColor3 = t.gold
     lbl.TextXAlignment = Enum.TextXAlignment.Left
     lbl.Text = text
     lbl.Parent = parent
-    self:_register(parent, lbl, lbl, text)
+    self:_register({ parent = parent, holder = lbl, label = lbl, section = true, text = text })
     return lbl
 end
 
 function UI:addToggle(parent, name, default, callback)
+    local t = self:getTheme()
     local holder = Instance.new("Frame")
-    holder.Size = UDim2.new(1, 0, 0, 30)
-    holder.BackgroundColor3 = self:getTheme().holder
+    holder.Size = UDim2.new(1, 0, 0, 34)
+    holder.BackgroundColor3 = t.holder
     holder.BorderSizePixel = 0
     holder.Parent = parent
-    Instance.new("UICorner", holder).CornerRadius = UDim.new(0, 5)
+    Instance.new("UICorner", holder).CornerRadius = UDim.new(0, 10)
+    local os = Instance.new("UIStroke", holder)
+    os.Name = "Outline"
+    os.Thickness = 1
+    os.Color = t.outline
 
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -40, 1, 0)
-    lbl.Position = UDim2.new(0, 10, 0, 0)
+    lbl.Size = UDim2.new(1, -60, 1, 0)
+    lbl.Position = UDim2.new(0, 12, 0, 0)
     lbl.BackgroundTransparency = 1
     lbl.Font = Enum.Font.Gotham
-    lbl.TextSize = 12
-    lbl.TextColor3 = self:getTheme().text
+    lbl.TextSize = 13
+    lbl.TextColor3 = t.text
     lbl.TextXAlignment = Enum.TextXAlignment.Left
     lbl.Text = name
     lbl.Parent = holder
 
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(0, 26, 0, 26)
-    btn.Position = UDim2.new(1, -32, 0, 2)
-    btn.BackgroundColor3 = default and self:getTheme().green or Color3.fromRGB(80, 80, 95)
-    btn.BorderSizePixel = 0
-    btn.Text = ""
-    btn.Parent = holder
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 13)
+    local sw = Instance.new("Frame")
+    sw.Size = UDim2.new(0, 46, 0, 26)
+    sw.Position = UDim2.new(1, -58, 0, 4)
+    sw.BackgroundColor3 = default and t.green or t.knobOff
+    sw.BorderSizePixel = 0
+    sw.Parent = holder
+    Instance.new("UICorner", sw).CornerRadius = UDim.new(1, 0)
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, 22, 0, 22)
+    knob.Position = UDim2.new(0, default and 22 or 2, 0, 2)
+    knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    knob.BorderSizePixel = 0
+    knob.Parent = sw
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
 
     local state = default or false
-    btn.MouseButton1Click:Connect(function()
-        state = not state
-        btn.BackgroundColor3 = state and self:getTheme().green or Color3.fromRGB(80, 80, 95)
-        if callback then callback(state) end
+    local function set(v)
+        state = v
+        local tt = self:getTheme()
+        sw.BackgroundColor3 = v and tt.green or tt.knobOff
+        local goal = v and UDim2.new(0, 22, 0, 2) or UDim2.new(0, 2, 0, 2)
+        TweenService:Create(knob, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Position = goal }):Play()
+        if callback then callback(v) end
+    end
+    sw.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then set(not state) end
     end)
-    self:_register(parent, holder, lbl, name)
+
+    self:_register({ parent = parent, holder = holder, label = lbl, switch = sw, text = name })
     return holder
 end
 
 function UI:addButton(parent, name, callback)
+    local t = self:getTheme()
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, 0, 0, 30)
-    btn.BackgroundColor3 = self:getTheme().accent
+    btn.Size = UDim2.new(1, 0, 0, 32)
+    btn.BackgroundColor3 = t.accent
     btn.BorderSizePixel = 0
     btn.Font = Enum.Font.GothamBold
     btn.TextSize = 13
     btn.TextColor3 = Color3.fromRGB(255, 255, 255)
     btn.Text = name
     btn.Parent = parent
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 10)
+    local grad = Instance.new("UIGradient")
+    grad.Rotation = 90
+    grad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, t.accent),
+        ColorSequenceKeypoint.new(1, t.cyan),
+    })
+    grad.Parent = btn
     btn.MouseButton1Click:Connect(callback)
-    self:_register(parent, btn, btn, name)
+    self:_register({ parent = parent, holder = btn, label = btn, button = btn, text = name })
     return btn
 end
 
 function UI:addSlider(parent, name, min, max, default, callback)
+    local t = self:getTheme()
     local holder = Instance.new("Frame")
-    holder.Size = UDim2.new(1, 0, 0, 48)
-    holder.BackgroundColor3 = self:getTheme().holder
+    holder.Size = UDim2.new(1, 0, 0, 54)
+    holder.BackgroundColor3 = t.holder
     holder.BorderSizePixel = 0
     holder.Parent = parent
-    Instance.new("UICorner", holder).CornerRadius = UDim.new(0, 5)
+    Instance.new("UICorner", holder).CornerRadius = UDim.new(0, 10)
+    local os = Instance.new("UIStroke", holder)
+    os.Name = "Outline"
+    os.Thickness = 1
+    os.Color = t.outline
 
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -20, 0, 18)
-    lbl.Position = UDim2.new(0, 10, 0, 3)
+    lbl.Size = UDim2.new(1, -24, 0, 20)
+    lbl.Position = UDim2.new(0, 12, 0, 4)
     lbl.BackgroundTransparency = 1
     lbl.Font = Enum.Font.Gotham
     lbl.TextSize = 12
-    lbl.TextColor3 = self:getTheme().text
+    lbl.TextColor3 = t.text
     lbl.TextXAlignment = Enum.TextXAlignment.Left
     lbl.Text = name .. ": " .. tostring(default)
     lbl.Parent = holder
 
     local bar = Instance.new("Frame")
-    bar.Size = UDim2.new(1, -20, 0, 6)
-    bar.Position = UDim2.new(0, 10, 0, 26)
-    bar.BackgroundColor3 = Color3.fromRGB(60, 60, 75)
+    bar.Size = UDim2.new(1, -24, 0, 8)
+    bar.Position = UDim2.new(0, 12, 0, 30)
+    bar.BackgroundColor3 = t.holder2
     bar.BorderSizePixel = 0
     bar.Parent = holder
-    Instance.new("UICorner", bar).CornerRadius = UDim.new(0, 3)
+    Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
 
     local fill = Instance.new("Frame")
     fill.Size = UDim2.new((default - min) / (max - min), 0, 1, 0)
-    fill.BackgroundColor3 = self:getTheme().green
+    fill.BackgroundColor3 = t.cyan
     fill.BorderSizePixel = 0
     fill.Parent = bar
+    local fg = Instance.new("UIGradient")
+    fg.Rotation = 90
+    fg.Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, t.accent), ColorSequenceKeypoint.new(1, t.cyan) })
+    fg.Parent = fill
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
 
     local function setVal(v)
         v = math.clamp(v, min, max)
@@ -836,66 +1057,72 @@ function UI:addSlider(parent, name, min, max, default, callback)
     end
     bar.InputBegan:Connect(handle)
     setVal(default)
-    self:_register(parent, holder, lbl, name)
+    self:_register({ parent = parent, holder = holder, label = lbl, text = name })
     return holder
 end
 
 function UI:addDropdown(parent, name, options, default, callback)
+    local t = self:getTheme()
     local holder = Instance.new("Frame")
-    holder.Size = UDim2.new(1, 0, 0, 30)
-    holder.BackgroundColor3 = self:getTheme().holder
+    holder.Size = UDim2.new(1, 0, 0, 34)
+    holder.BackgroundColor3 = t.holder
     holder.BorderSizePixel = 0
     holder.Parent = parent
-    Instance.new("UICorner", holder).CornerRadius = UDim.new(0, 5)
+    Instance.new("UICorner", holder).CornerRadius = UDim.new(0, 10)
+    local os = Instance.new("UIStroke", holder)
+    os.Name = "Outline"
+    os.Thickness = 1
+    os.Color = t.outline
 
     local lbl = Instance.new("TextLabel")
     lbl.Size = UDim2.new(0, 120, 1, 0)
-    lbl.Position = UDim2.new(0, 10, 0, 0)
+    lbl.Position = UDim2.new(0, 12, 0, 0)
     lbl.BackgroundTransparency = 1
     lbl.Font = Enum.Font.Gotham
     lbl.TextSize = 12
-    lbl.TextColor3 = self:getTheme().text
+    lbl.TextColor3 = t.text
     lbl.TextXAlignment = Enum.TextXAlignment.Left
     lbl.Text = name
     lbl.Parent = holder
 
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, -140, 0, 24)
-    btn.Position = UDim2.new(0, 130, 0, 3)
-    btn.BackgroundColor3 = Color3.fromRGB(55, 55, 70)
+    btn.Size = UDim2.new(1, -144, 0, 26)
+    btn.Position = UDim2.new(0, 132, 0, 4)
+    btn.BackgroundColor3 = t.holder2
     btn.BorderSizePixel = 0
     btn.Font = Enum.Font.Gotham
     btn.TextSize = 12
-    btn.TextColor3 = self:getTheme().text
+    btn.TextColor3 = t.text
     btn.Text = default
     btn.Parent = holder
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 4)
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
 
     local list = Instance.new("ScrollingFrame")
-    list.Size = UDim2.new(1, -140, 0, 0)
-    list.Position = UDim2.new(0, 130, 0, 30)
-    list.BackgroundColor3 = Color3.fromRGB(45, 45, 58)
+    list.Size = UDim2.new(1, -144, 0, 0)
+    list.Position = UDim2.new(0, 132, 0, 34)
+    list.BackgroundColor3 = t.holder2
     list.BorderSizePixel = 0
     list.ScrollBarThickness = 3
     list.Visible = false
     list.ZIndex = 10
     list.Parent = holder
+    Instance.new("UICorner", list).CornerRadius = UDim.new(0, 8)
     local ll = Instance.new("UIListLayout")
     ll.SortOrder = Enum.SortOrder.LayoutOrder
     ll.Parent = list
 
     local function refresh()
-        list.CanvasSize = UDim2.new(0, 0, 0, #options * 24)
+        list.CanvasSize = UDim2.new(0, 0, 0, #options * 26)
     end
 
     for _, opt in ipairs(options) do
         local obtn = Instance.new("TextButton")
-        obtn.Size = UDim2.new(1, 0, 0, 24)
-        obtn.BackgroundColor3 = Color3.fromRGB(52, 52, 66)
+        obtn.Size = UDim2.new(1, 0, 0, 26)
+        obtn.BackgroundColor3 = t.holder2
         obtn.BorderSizePixel = 0
         obtn.Font = Enum.Font.Gotham
         obtn.TextSize = 12
-        obtn.TextColor3 = self:getTheme().text
+        obtn.TextColor3 = t.text
         obtn.Text = opt
         obtn.Parent = list
         obtn.MouseButton1Click:Connect(function()
@@ -909,81 +1136,95 @@ function UI:addDropdown(parent, name, options, default, callback)
         list.Visible = not list.Visible
         if list.Visible then refresh() end
     end)
-    self:_register(parent, holder, lbl, name)
+    self:_register({ parent = parent, holder = holder, label = lbl, text = name })
     return holder
 end
 
 function UI:addTextbox(parent, name, placeholder, callback)
+    local t = self:getTheme()
     local holder = Instance.new("Frame")
-    holder.Size = UDim2.new(1, 0, 0, 30)
-    holder.BackgroundColor3 = self:getTheme().holder
+    holder.Size = UDim2.new(1, 0, 0, 34)
+    holder.BackgroundColor3 = t.holder
     holder.BorderSizePixel = 0
     holder.Parent = parent
-    Instance.new("UICorner", holder).CornerRadius = UDim.new(0, 5)
+    Instance.new("UICorner", holder).CornerRadius = UDim.new(0, 10)
+    local os = Instance.new("UIStroke", holder)
+    os.Name = "Outline"
+    os.Thickness = 1
+    os.Color = t.outline
 
     local lbl = Instance.new("TextLabel")
     lbl.Size = UDim2.new(0, 90, 1, 0)
-    lbl.Position = UDim2.new(0, 10, 0, 0)
+    lbl.Position = UDim2.new(0, 12, 0, 0)
     lbl.BackgroundTransparency = 1
     lbl.Font = Enum.Font.Gotham
     lbl.TextSize = 11
-    lbl.TextColor3 = self:getTheme().text
+    lbl.TextColor3 = t.text
     lbl.TextXAlignment = Enum.TextXAlignment.Left
     lbl.Text = name
     lbl.Parent = holder
 
     local box = Instance.new("TextBox")
-    box.Size = UDim2.new(1, -110, 0, 24)
-    box.Position = UDim2.new(0, 100, 0, 3)
-    box.BackgroundColor3 = Color3.fromRGB(45, 45, 58)
+    box.Size = UDim2.new(1, -112, 0, 26)
+    box.Position = UDim2.new(0, 100, 0, 4)
+    box.BackgroundColor3 = t.holder2
     box.BorderSizePixel = 0
     box.Font = Enum.Font.Gotham
     box.TextSize = 12
-    box.TextColor3 = self:getTheme().text
+    box.TextColor3 = t.text
     box.PlaceholderText = placeholder or ""
     box.Text = ""
     box.Parent = holder
-    Instance.new("UICorner", box).CornerRadius = UDim.new(0, 4)
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0, 8)
     box.FocusLost:Connect(function() if callback then callback(box.Text) end end)
-    self:_register(parent, holder, lbl, name)
+    self:_register({ parent = parent, holder = holder, label = lbl, text = name })
     return holder
 end
 
 function UI:addParagraph(parent, title, content)
+    local t = self:getTheme()
     local holder = Instance.new("Frame")
-    holder.Size = UDim2.new(1, 0, 0, 42)
-    holder.BackgroundColor3 = self:getTheme().holder
+    holder.Size = UDim2.new(1, 0, 0, 46)
+    holder.BackgroundColor3 = t.holder
     holder.BorderSizePixel = 0
     holder.Parent = parent
-    Instance.new("UICorner", holder).CornerRadius = UDim.new(0, 5)
+    Instance.new("UICorner", holder).CornerRadius = UDim.new(0, 10)
+    local os = Instance.new("UIStroke", holder)
+    os.Name = "Outline"
+    os.Thickness = 1
+    os.Color = t.outline
 
     local tl = Instance.new("TextLabel")
-    tl.Size = UDim2.new(1, -20, 0, 18)
-    tl.Position = UDim2.new(0, 10, 0, 2)
+    tl.Size = UDim2.new(1, -24, 0, 18)
+    tl.Position = UDim2.new(0, 12, 0, 4)
     tl.BackgroundTransparency = 1
     tl.Font = Enum.Font.GothamBold
     tl.TextSize = 12
-    tl.TextColor3 = self:getTheme().sub
+    tl.TextColor3 = t.gold
     tl.TextXAlignment = Enum.TextXAlignment.Left
     tl.Text = title
     tl.Parent = holder
 
     local cl = Instance.new("TextLabel")
-    cl.Size = UDim2.new(1, -20, 0, 18)
-    cl.Position = UDim2.new(0, 10, 0, 20)
+    cl.Size = UDim2.new(1, -24, 0, 20)
+    cl.Position = UDim2.new(0, 12, 0, 22)
     cl.BackgroundTransparency = 1
     cl.Font = Enum.Font.Gotham
     cl.TextSize = 11
-    cl.TextColor3 = self:getTheme().text
+    cl.TextColor3 = t.sub
     cl.TextXAlignment = Enum.TextXAlignment.Left
+    cl.TextWrapped = true
     cl.Text = content
     cl.Parent = holder
 
-    self:_register(parent, holder, tl, title .. " " .. content)
-    return { holder = holder, title = tl, content = cl, Set = function(t)
-        tl.Text = t.Title or tl.Text
-        cl.Text = t.Content or cl.Text
-    end }
+    self:_register({ parent = parent, holder = holder, label = tl, text = title .. " " .. content })
+    return {
+        holder = holder, title = tl, content = cl,
+        Set = function(v)
+            tl.Text = v.Title or tl.Text
+            cl.Text = v.Content or cl.Text
+        end
+    }
 end
 
 -- ===================== CONFIG =====================
@@ -1021,14 +1262,14 @@ function Hub.registerModule(name, fn)
     local ok, err = xpcall(fn, function(e) return debug.traceback(e) end, Hub)
     if not ok then
         UI:logError(name, err)
-        warn("[BFHub] Module error [" .. name .. "]: " .. tostring(err))
+        warn("[KidlordHub] Module error [" .. name .. "]: " .. tostring(err))
     end
 end
 
 -- Create UI immediately
 UI:create()
 
-Hub.Notify("BF Hub", "Core loaded. Modules ready.", 4)
+Hub.Notify("KidlordHub", "Core loaded. Modules ready.", 4)
 
 ]==])
 
