@@ -2738,20 +2738,30 @@ local function getBounty()
     return nil
 end
 
-local function isSafeZone()
-    local safe = false
-    pcall(function()
-        for _, v in pairs(Hub.Player.PlayerGui:GetDescendants()) do
-            if v:IsA("TextLabel") and v.Text:lower():find("safe zone", 1, true) then
-                safe = true
-                break
+-- Safe zone: part under WorldOrigin.SafeZones, within 400 studs and target HP >= 90%
+local function isInSafeZone(character)
+    if not character then return false end
+    local hrp = character:FindFirstChild("HumanoidRootPart")
+    local hum = character:FindFirstChildOfClass("Humanoid")
+    if not hrp or not hum then return false end
+    local worldOrigin = Workspace:FindFirstChild("WorldOrigin")
+    local safeZones = worldOrigin and worldOrigin:FindFirstChild("SafeZones")
+    if not safeZones then return false end
+    for _, part in pairs(safeZones:GetChildren()) do
+        if part:IsA("BasePart") then
+            if (part.Position - hrp.Position).Magnitude <= 400 and hum.Health / hum.MaxHealth >= 0.9 then
+                return true
             end
         end
-    end)
-    return safe
+    end
+    return false
 end
 
--- nearest opponent player
+local function mySafeZone()
+    return isInSafeZone(Hub.getCharacter())
+end
+
+-- nearest opponent OUTSIDE safe zone
 local function getOpponent()
     local hrp = Hub.getHRP()
     if not hrp then return nil end
@@ -2761,7 +2771,7 @@ local function getOpponent()
             local char = plr.Character
             local phrp = char and char:FindFirstChild("HumanoidRootPart")
             local hum = char and char:FindFirstChild("Humanoid")
-            if phrp and hum and hum.Health > 0 then
+            if phrp and hum and hum.Health > 0 and not isInSafeZone(char) then
                 local d = (phrp.Position - hrp.Position).Magnitude
                 if d < bestDist then best, bestDist = plr, d end
             end
@@ -2770,16 +2780,35 @@ local function getOpponent()
     return best, bestDist
 end
 
--- fly toward opponent (smooth) and aim at them
+-- fly toward opponent using real movement (BodyVelocity), and aim camera
+local flightBV = nil
 local function followAim(target)
+    local char = Hub.getCharacter()
     local hrp = Hub.getHRP()
-    local char = target and target.Character
-    local thrp = char and char:FindFirstChild("HumanoidRootPart")
-    if not (hrp and thrp) then return end
+    local tchar = target and target.Character
+    local thrp = tchar and tchar:FindFirstChild("HumanoidRootPart")
+    if not (hrp and thrp and char) then return end
+
     local behind = thrp.Position - thrp.CFrame.LookVector * 4
-    local goal = CFrame.lookAt(behind, thrp.Position)
-    hrp.CFrame = hrp.CFrame:Lerp(goal, 0.4)
-    -- gentle camera aim
+    local goalPos = behind + Vector3.new(0, 3, 0)
+    local delta = goalPos - hrp.Position
+    local dist = delta.Magnitude
+
+    if dist > 4 then
+        local speed = math.clamp(dist * 3, 60, 350) * (Settings.BHT_FlySpeed or 1)
+        if not flightBV or not flightBV.Parent then
+            flightBV = Instance.new("BodyVelocity")
+            flightBV.Name = "KHFlight"
+            flightBV.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+            flightBV.P = 5000
+            flightBV.Parent = hrp
+        end
+        flightBV.Velocity = delta.Unit * speed
+    elseif flightBV then
+        flightBV.Velocity = Vector3.new(0, 0, 0)
+    end
+
+    -- aim camera at opponent
     local cam = Workspace.CurrentCamera
     if cam then
         local camGoal = CFrame.lookAt(cam.CFrame.Position, thrp.Position)
@@ -2787,12 +2816,19 @@ local function followAim(target)
     end
 end
 
+local function stopFlight()
+    if flightBV then
+        pcall(function() flightBV:Destroy() end)
+        flightBV = nil
+    end
+end
+
 local function refreshPvPInfo()
     pcall(function()
         local lvl = Hub.getLevel()
         local lvlOk = lvl >= 2000
-        local safe = isSafeZone()
-        pvpBox.Set({ Content = string.format("Level: %d (%s)   SafeZone: %s", lvl, lvlOk and "OK" or "need 2000+", safe and "YES" or "no") })
+        local safe = mySafeZone()
+        pvpBox.Set({ Content = string.format("Level: %d (%s)   You in SafeZone: %s", lvl, lvlOk and "OK" or "need 2000+", safe and "YES" or "no") })
     end)
 end
 refreshPvPInfo()
@@ -2803,7 +2839,7 @@ UI:addToggle(tab, "Auto PvP (follow + aim + combo)", false, function(v)
         if lvl < 2000 then
             Hub.Notify("PvP", "Requires level 2000+ (you: " .. lvl .. ")", 5)
         end
-        if isSafeZone() then
+        if mySafeZone() then
             Hub.Notify("PvP", "You are in a Safe Zone - can't damage players.", 5)
         end
         pvpSession.active = true
@@ -2829,12 +2865,17 @@ task.spawn(function()
                 if target then
                     targetBox.Set({ Content = string.format("%s  [%d studs]", target.Name, math.floor(dist or 0)) })
                     followAim(target)
-                    doCombo()
-                    doHaki()
+                    if dist and dist < 12 then
+                        doCombo()
+                        doHaki()
+                    end
                 else
-                    targetBox.Set({ Content = "No opponent" })
+                    targetBox.Set({ Content = "No opponent outside safe zone" })
+                    stopFlight()
                 end
             end)
+        else
+            stopFlight()
         end
         task.wait(0.03)
     end
