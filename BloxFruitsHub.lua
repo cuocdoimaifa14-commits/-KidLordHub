@@ -1685,6 +1685,7 @@ UI:addLabel(tab, "3. PVP TRAINING")
 local pvpBox = UI:addParagraph(tab, "PvP", "Level check: -")
 local targetBox = UI:addParagraph(tab, "Target", "No opponent")
 local debugBox = UI:addParagraph(tab, "Debug", "speed: 0  dist: -")
+local safeBox = UI:addParagraph(tab, "SafeZone debug", "zones: ?  nearest: ?")
 local sessionBox = UI:addParagraph(tab, "Session (5 min)", "Not started")
 
 local pvpSession = { active = false, start = 0, deaths = 0, bounty0 = nil, lastDead = false, kills = 0 }
@@ -1718,6 +1719,7 @@ local function gatherSafeParts()
             if child:IsA("BasePart") then table.insert(safeParts, child) end
         end
     end
+    Hub._safeZoneCount = #safeParts
     -- fallback: parts named like a safe zone anywhere in the map
     if #safeParts == 0 then
         for _, d in pairs(Workspace:GetDescendants()) do
@@ -1775,6 +1777,13 @@ end
 
 local lockedOpponent = nil
 
+-- read a player's bounty (leaderstats["Bounty/Honor"])
+local function getPlayerBounty(plr)
+    local ls = plr:FindFirstChild("leaderstats")
+    local b = ls and (ls:FindFirstChild("Bounty/Honor") or ls:FindFirstChild("Bounty"))
+    return b and b.Value or 0
+end
+
 local function isValidTarget(plr, hrp)
     if not plr or plr == Hub.Player then return false end
     local char = plr.Character
@@ -1784,6 +1793,13 @@ local function isValidTarget(plr, hrp)
     if Settings.BHT_MinLevel then
         local lvl = getPlayerLevel(plr)
         if lvl ~= nil and lvl < Settings.BHT_MinLevel then return false end
+    end
+    if Settings.BHT_SkipFriends then
+        local ok, isFriend = pcall(function() return Hub.Player:IsFriendsWith(plr.UserId) end)
+        if ok and isFriend then return false end
+    end
+    if Settings.BHT_MinBounty and Settings.BHT_MinBounty > 0 then
+        if getPlayerBounty(plr) < Settings.BHT_MinBounty then return false end
     end
     if isInSafeZone(char) then return false end  -- never attack inside a safe zone
     if isBlacklisted(plr) then return false end
@@ -2023,6 +2039,9 @@ UI:addSlider(tab, "Fly speed", 0.5, 3, 1, function(v) Settings.BHT_FlySpeed = v 
 UI:addSlider(tab, "Switch target after (s)", 2, 30, 10, function(v) Settings.BHT_SwitchTime = v end)
 UI:addSlider(tab, "Search radius (studs)", 100, 10000, 10000, function(v) Settings.BHT_MaxDistance = v end)
 UI:addToggle(tab, "Only target Lv.2000+", false, function(v) Settings.BHT_MinLevel = v and 2000 or nil end)
+UI:addToggle(tab, "Skip friends", true, function(v) Settings.BHT_SkipFriends = v end)
+UI:addSlider(tab, "Min bounty", 0, 5000000, 0, function(v) Settings.BHT_MinBounty = v end)
+UI:addToggle(tab, "Auto Rejoin on death", false, function(v) Settings.BHT_AutoRejoin = v end)
 
 -- engage / aggro / lastSelfHP are forward-declared at the top of the module.
 
@@ -2148,6 +2167,17 @@ task.spawn(function()
                         else
                             targetBox.Set({ Content = string.format("%s Lv.%s  [%d studs]", target.Name, tostring(getPlayerLevel(target) or "?"), math.floor(dist or 0)) })
                             debugBox.Set({ Content = string.format("speed: %d studs/s  dist: %d", debugState.speed, math.floor(dist or 0)) })
+                            -- safe-zone debug: show nearest zone distance to target
+                            local thrp2 = thum and thum.Parent and thum.Parent:FindFirstChild("HumanoidRootPart")
+                            if thrp2 then
+                                local nearest = math.huge
+                                for _, part in ipairs(gatherSafeParts()) do
+                                    if part.Parent then
+                                        nearest = math.min(nearest, (part.Position - thrp2.Position).Magnitude)
+                                    end
+                                end
+                                safeBox.Set({ Content = string.format("zones: %d  nearest to target: %s", #gatherSafeParts(), nearest == math.huge and "none" or tostring(math.floor(nearest))) })
+                            end
                             followAim(target)
                             if inRange and thum then
                                 engage.target = target  -- remember who we are fighting
@@ -2191,13 +2221,28 @@ task.spawn(function()
                 local elapsed = os.clock() - pvpSession.start
                 local bounty = getBounty()
                 local delta = (bounty and pvpSession.bounty0) and (bounty - pvpSession.bounty0) or 0
-                sessionBox.Set({ Content = string.format("%d:%02d  Deaths: %d  Bounty d: %+d", math.floor(elapsed / 60), math.floor(elapsed % 60), pvpSession.deaths, delta) })
+                local perHour = elapsed > 1 and (delta / elapsed * 3600) or 0
+                sessionBox.Set({ Content = string.format("%d:%02d  Deaths: %d  Bounty: %+d (%+d/h)", math.floor(elapsed / 60), math.floor(elapsed % 60), pvpSession.deaths, delta, math.floor(perHour)) })
 
                 if elapsed >= 300 then
-                    Hub.Notify("PvP 5-min report", string.format("Deaths: %d  Bounty d: %+d", pvpSession.deaths, delta), 8)
+                    Hub.Notify("PvP 5-min report", string.format("Deaths: %d  Bounty: %+d  (~%+d/h)", pvpSession.deaths, delta, math.floor(perHour)), 8)
                     pvpSession.start = os.clock()
                     pvpSession.deaths = 0
                     pvpSession.bounty0 = bounty
+                end
+
+                -- auto rejoin on death
+                if dead and Settings.BHT_AutoRejoin then
+                    task.wait(2)
+                    local TeleportService = game:GetService("TeleportService")
+                    local okT = pcall(function()
+                        if game.JobId ~= "" then
+                            TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, Hub.Player)
+                        else
+                            TeleportService:Teleport(game.PlaceId, Hub.Player)
+                        end
+                    end)
+                    if not okT then pcall(function() TeleportService:Teleport(game.PlaceId, Hub.Player) end) end
                 end
             end)
         end
