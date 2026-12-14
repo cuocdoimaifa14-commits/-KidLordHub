@@ -1718,9 +1718,11 @@ local targetBlacklist = {}  -- [playerName] = true
 local defeated = {}  -- [playerName] = expireTime
 
 local function isBlacklisted(plr)
-    if targetBlacklist[plr.Name] == true then return true end
+    local now = os.clock()
+    local b = targetBlacklist[plr.Name]
+    if b and now < b then return true end        -- temporary blacklist (expires)
     local exp = defeated[plr.Name]
-    if exp and os.clock() < exp then return true end
+    if exp and now < exp then return true end
     return false
 end
 
@@ -1745,11 +1747,12 @@ local function isValidTarget(plr, hrp)
     local hum = char and char:FindFirstChild("Humanoid")
     if not (phrp and hum and hum.Health > 0) then return false end
     local lvl = getPlayerLevel(plr)
-    if lvl == nil then return false end          -- level not loaded yet, wait
-    if lvl < 2000 then return false end
+    if lvl ~= nil and lvl < 2000 then return false end   -- only exclude when we KNOW it is low
     if isInSafeZone(char) then return false end
     if isBlacklisted(plr) then return false end
-    return true, (phrp.Position - hrp.Position).Magnitude
+    local dist = (phrp.Position - hrp.Position).Magnitude
+    if Settings.BHT_MaxDistance and dist > Settings.BHT_MaxDistance then return false end
+    return true, dist
 end
 
 -- nearest opponent OUTSIDE safe zone, level >= 2000, not blacklisted.
@@ -1938,6 +1941,7 @@ UI:addSlider(tab, "Flee below HP", 100, 20000, 2000, function(v) Settings.BHT_Fl
 UI:addSlider(tab, "Re-engage above HP", 100, 20000, 7000, function(v) Settings.BHT_EngageHP = v end)
 UI:addSlider(tab, "Fly speed", 0.5, 3, 1, function(v) Settings.BHT_FlySpeed = v end)
 UI:addSlider(tab, "Switch target after (s)", 2, 30, 10, function(v) Settings.BHT_SwitchTime = v end)
+UI:addSlider(tab, "Search radius (studs)", 100, 5000, 2000, function(v) Settings.BHT_MaxDistance = v end)
 
 -- damage tracking: switch target if no damage dealt within 2.5s
 local engage = { target = nil, lastHp = nil, lastDmg = 0 }
@@ -2051,7 +2055,7 @@ task.spawn(function()
                         end
                         if thum and inRange and checkDamageTimeout(target, thum) then
                             -- couldn't damage this target: skip and grab the next nearest immediately
-                            targetBlacklist[target.Name] = true
+                            targetBlacklist[target.Name] = os.clock() + 30  -- skip 30s, then retry
                             lockedOpponent = nil
                             engage.target = nil
                             aggro.name = nil
