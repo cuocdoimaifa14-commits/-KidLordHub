@@ -1338,13 +1338,26 @@ local function getQuestTitle()
     return nil
 end
 
+local npcCache = {}
 local function findNPC(questName)
     local npcName = Hub.Data.QuestNPCs[questName]
     if not npcName then return nil end
+    local cached = npcCache[questName]
+    if cached and cached.Parent and cached:FindFirstChild("HumanoidRootPart") then return cached end
     local npcs = Workspace:FindFirstChild("NPCs")
-    if not npcs then return nil end
-    for _, npc in pairs(npcs:GetChildren()) do
-        if npc.Name == npcName and npc:FindFirstChild("HumanoidRootPart") then return npc end
+    if npcs then
+        for _, npc in pairs(npcs:GetChildren()) do
+            if npc.Name == npcName and npc:FindFirstChild("HumanoidRootPart") then
+                npcCache[questName] = npc
+                return npc
+            end
+        end
+    end
+    for _, npc in pairs(Workspace:GetDescendants()) do
+        if npc.Name == npcName and npc:FindFirstChild("HumanoidRootPart") then
+            npcCache[questName] = npc
+            return npc
+        end
     end
     return nil
 end
@@ -1381,6 +1394,8 @@ end)
 UI:addLabel(tab, "AUTO FARM / LEVEL")
 UI:addToggle(tab, "Auto Farm (nearest enemy)", false, function(v) Settings.AutoFarm = v end)
 UI:addToggle(tab, "Auto Quest / Auto Level", false, function(v) Settings.AutoQuest = v end)
+UI:addToggle(tab, "AoE Farm (gom quái đánh 1 lần)", false, function(v) Settings.AoEFarm = v end)
+UI:addToggle(tab, "AoE Quest (gom đúng quái nhiệm vụ)", false, function(v) Settings.AoEQuest = v end)
 UI:addToggle(tab, "Fast Attack", false, function(v) Settings.FastAttack = v end)
 UI:addToggle(tab, "Bring Mob (magnet)", false, function(v) Settings.BringMob = v end)
 UI:addToggle(tab, "Auto Equip Weapon", false, function(v) Settings.AutoEquip = v end)
@@ -1423,15 +1438,65 @@ local function equipBest()
     end
 end
 
--- Auto Farm
+-- AoE: gather all matching mobs onto player and hit them at once
+local function matches(enemy, monsterName)
+    if not monsterName then return true end
+    return Hub.normalizeMonsterName(enemy.Name) == Hub.normalizeMonsterName(monsterName)
+end
+
+local function farmAoE(monsterName)
+    local hrp = Hub.getHRP()
+    if not hrp then return end
+    local anchor = nil
+    for _, enemy in pairs(Hub.getAllEnemies()) do
+        local hum = enemy:FindFirstChild("Humanoid")
+        local ehrp = enemy:FindFirstChild("HumanoidRootPart")
+        if hum and hum.Health > 0 and ehrp and matches(enemy, monsterName) then
+            anchor = ehrp
+            break
+        end
+    end
+    if not anchor then return end
+    -- move to the area once
+    if (hrp.Position - anchor.Position).Magnitude > 80 then
+        Hub.TP(anchor.CFrame * CFrame.new(0, 8, 0))
+        task.wait(0.1)
+        hrp = Hub.getHRP()
+        if not hrp then return end
+    end
+    -- pull every matching mob onto the player
+    for _, enemy in pairs(Hub.getAllEnemies()) do
+        local hum = enemy:FindFirstChild("Humanoid")
+        local ehrp = enemy:FindFirstChild("HumanoidRootPart")
+        if hum and hum.Health > 0 and ehrp and matches(enemy, monsterName) then
+            pcall(function()
+                ehrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+                ehrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+                ehrp.CanCollide = false
+                ehrp.CFrame = hrp.CFrame * CFrame.new(0, 3, 0)
+            end)
+        end
+    end
+    Hub.Click()
+    Hub.Click()
+end
+
+-- Auto Farm (locks one target until it dies)
+local lockedTarget = nil
 task.spawn(function()
     while task.wait() do
         if Settings.AutoFarm and not Settings.AutoQuest then
             pcall(function()
                 equipBest()
-                local enemy = Hub.nearestEnemy(nil)
-                if enemy then
-                    local ehrp = enemy:FindFirstChild("HumanoidRootPart")
+                if Settings.AoEFarm then
+                    farmAoE(nil)
+                else
+                    local hum = lockedTarget and lockedTarget:FindFirstChild("Humanoid")
+                    if not lockedTarget or not lockedTarget.Parent or not hum or hum.Health <= 0 then
+                        lockedTarget = Hub.nearestEnemy(nil)
+                    end
+                    local enemy = lockedTarget
+                    local ehrp = enemy and enemy:FindFirstChild("HumanoidRootPart")
                     if ehrp then
                         Hub.TP(ehrp.CFrame * CFrame.new(0, 8, 0))
                         task.wait(0.05)
@@ -1441,6 +1506,8 @@ task.spawn(function()
                 end
             end)
             task.wait(0.05)
+        else
+            lockedTarget = nil
         end
         task.wait(0.05)
     end
@@ -1473,12 +1540,16 @@ task.spawn(function()
                         end
                     else
                         equipBest()
-                        local enemy = Hub.nearestEnemy(target.Monster)
-                        if enemy and enemy:FindFirstChild("HumanoidRootPart") then
-                            Hub.TP(enemy.HumanoidRootPart.CFrame * CFrame.new(0, 8, 0))
-                            task.wait(0.05)
-                            Hub.Click()
-                            Hub.Click()
+                        if Settings.AoEQuest then
+                            farmAoE(target.Monster)
+                        else
+                            local enemy = Hub.nearestEnemy(target.Monster)
+                            if enemy and enemy:FindFirstChild("HumanoidRootPart") then
+                                Hub.TP(enemy.HumanoidRootPart.CFrame * CFrame.new(0, 8, 0))
+                                task.wait(0.05)
+                                Hub.Click()
+                                Hub.Click()
+                            end
                         end
                     end
                 end
@@ -1512,13 +1583,12 @@ task.spawn(function()
     end
 end)
 
--- Bring Mob
+-- Bring Mob (tight loop, keeps enemies pinned to player)
 task.spawn(function()
     while task.wait() do
         if Settings.BringMob then
-            pcall(function()
-                local hrp = Hub.getHRP()
-                if not hrp then return end
+            local hrp = Hub.getHRP()
+            if hrp then
                 for _, enemy in pairs(Hub.getAllEnemies()) do
                     local hum = enemy:FindFirstChild("Humanoid")
                     local ehrp = enemy:FindFirstChild("HumanoidRootPart")
@@ -1526,13 +1596,16 @@ task.spawn(function()
                         pcall(function()
                             ehrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
                             ehrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
-                            enemy:PivotTo(hrp.CFrame * CFrame.new(0, 4, 0))
+                            ehrp.CanCollide = false
+                            ehrp.CFrame = hrp.CFrame * CFrame.new(0, 3, 0)
                         end)
                     end
                 end
-            end)
+            end
+            task.wait()
+        else
+            task.wait(0.2)
         end
-        task.wait(0.1)
     end
 end)
 
