@@ -1323,6 +1323,7 @@ local engage = { target = nil, lastHp = nil, lastDmg = 0 }
 local lastSelfHP = nil
 
 local tab = UI:addTab("Bounty")
+local advTab = UI:addTab("Advanced")
 
 -- ===================================================================
 -- 1. FPS BOOST (aggressive -> flat gray, remove everything visual)
@@ -1418,9 +1419,9 @@ local cdBox = UI:addParagraph(tab, "Cooldowns", "Melee: ready   Sword: ready")
 
 UI:addToggle(tab, "Combat Training (Melee + Sword)", false, function(v) Settings.BHT_Combat = v end)
 UI:addToggle(tab, "Use Skills Z/X/C", false, function(v) Settings.BHT_Skills = v end)
-UI:addSlider(tab, "Melee cooldown", 0.1, 3, 0.5, function(v) Settings.BHT_MeleeCD = v end)
-UI:addSlider(tab, "Sword cooldown", 0.1, 3, 0.5, function(v) Settings.BHT_SwordCD = v end)
-UI:addSlider(tab, "Skill cooldown", 0.5, 15, 5, function(v) Settings.BHT_SkillCD = v end)
+UI:addSlider(advTab, "Melee cooldown", 0.1, 3, 0.5, function(v) Settings.BHT_MeleeCD = v end)
+UI:addSlider(advTab, "Sword cooldown", 0.1, 3, 0.5, function(v) Settings.BHT_SwordCD = v end)
+UI:addSlider(advTab, "Skill cooldown", 0.5, 15, 5, function(v) Settings.BHT_SkillCD = v end)
 UI:addToggle(tab, "Auto Buso (during training)", false, function(v) Settings.BHT_AutoBuso = v end)
 UI:addToggle(tab, "Auto Ken (during training)", false, function(v) Settings.BHT_AutoKen = v end)
 
@@ -1792,7 +1793,8 @@ local function isValidTarget(plr, hrp)
     if not (phrp and hum and hum.Health > 0) then return false end
     if Settings.BHT_MinLevel then
         local lvl = getPlayerLevel(plr)
-        if lvl ~= nil and lvl < Settings.BHT_MinLevel then return false end
+        if lvl == nil then return false end          -- level unknown: skip, don't guess
+        if lvl < Settings.BHT_MinLevel then return false end
     end
     if Settings.BHT_SkipFriends then
         local ok, isFriend = pcall(function() return Hub.Player:IsFriendsWith(plr.UserId) end)
@@ -2033,14 +2035,15 @@ UI:addLabel(tab, "SURVIVAL")
 UI:addToggle(tab, "NoClip (fly through walls)", false, function(v) Settings.BHT_NoClip = v end)
 UI:addToggle(tab, "Invisible (tàn hình)", false, function(v) Settings.BHT_Invisible = v end)
 UI:addToggle(tab, "Auto Heal (fly up when low HP)", false, function(v) Settings.BHT_AutoHeal = v end)
-UI:addSlider(tab, "Flee below HP", 100, 20000, 2000, function(v) Settings.BHT_FleeHP = v end)
-UI:addSlider(tab, "Re-engage above HP", 100, 20000, 7000, function(v) Settings.BHT_EngageHP = v end)
-UI:addSlider(tab, "Fly speed", 0.5, 3, 1, function(v) Settings.BHT_FlySpeed = v end)
-UI:addSlider(tab, "Switch target after (s)", 2, 30, 10, function(v) Settings.BHT_SwitchTime = v end)
-UI:addSlider(tab, "Search radius (studs)", 100, 10000, 10000, function(v) Settings.BHT_MaxDistance = v end)
-UI:addToggle(tab, "Only target Lv.2000+", false, function(v) Settings.BHT_MinLevel = v and 2000 or nil end)
+UI:addSlider(advTab, "Flee below HP", 100, 20000, 2000, function(v) Settings.BHT_FleeHP = v end)
+UI:addSlider(advTab, "Re-engage above HP", 100, 20000, 7000, function(v) Settings.BHT_EngageHP = v end)
+UI:addSlider(advTab, "Fly speed", 0.5, 3, 1, function(v) Settings.BHT_FlySpeed = v end)
+UI:addSlider(advTab, "Switch target after (s)", 2, 30, 10, function(v) Settings.BHT_SwitchTime = v end)
+UI:addSlider(advTab, "Search radius (studs)", 100, 10000, 10000, function(v) Settings.BHT_MaxDistance = v end)
+Settings.BHT_MinLevel = Settings.BHT_MinLevel or 2000
+UI:addToggle(tab, "Only target Lv.2000+", true, function(v) Settings.BHT_MinLevel = v and 2000 or nil end)
 UI:addToggle(tab, "Skip friends", true, function(v) Settings.BHT_SkipFriends = v end)
-UI:addSlider(tab, "Min bounty", 0, 5000000, 0, function(v) Settings.BHT_MinBounty = v end)
+UI:addSlider(advTab, "Min bounty", 0, 5000000, 0, function(v) Settings.BHT_MinBounty = v end)
 UI:addToggle(tab, "Auto Rejoin on death", false, function(v) Settings.BHT_AutoRejoin = v end)
 
 -- engage / aggro / lastSelfHP are forward-declared at the top of the module.
