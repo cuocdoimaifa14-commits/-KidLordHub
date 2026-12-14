@@ -2524,6 +2524,7 @@ local UI = Hub.UI
 local Settings = Hub.Settings
 local Workspace = Hub.Services.Workspace
 local Players = Hub.Services.Players
+local RunService = Hub.Services.RunService
 
 local tab = UI:addTab("Bounty")
 
@@ -3008,14 +3009,16 @@ task.spawn(function()
     end
 end)
 
+-- Flight target, consumed by the dedicated per-frame flight loop (not the combat loop)
+local flyGoal = nil
 local function followAim(target)
-    local hrp = Hub.getHRP()
     local tchar = target and target.Character
     local thrp = tchar and tchar:FindFirstChild("HumanoidRootPart")
-    if not (hrp and thrp) then return end
-
-    -- stick right on the enemy (tiny offset), independent of their facing
-    flyTo(thrp.Position + Vector3.new(0, 2, 0))
+    if not thrp then
+        flyGoal = nil
+        return
+    end
+    flyGoal = thrp.Position + Vector3.new(0, 2, 0)
 
     local cam = Workspace.CurrentCamera
     if cam then
@@ -3023,6 +3026,15 @@ local function followAim(target)
         cam.CFrame = cam.CFrame:Lerp(camGoal, 0.25)
     end
 end
+
+-- Dedicated flight loop: runs every frame, independent of slow combat waits
+task.spawn(function()
+    RunService.RenderStepped:Connect(function()
+        if flyGoal and Settings.BHT_AutoPvP then
+            pcall(function() flyTo(flyGoal) end)
+        end
+    end)
+end)
 
 local function stopFlight()
     if flightBV then
@@ -3149,9 +3161,7 @@ task.spawn(function()
 
                 if healing then
                     local hrp = Hub.getHRP()
-                    if hrp then
-                        flyTo(hrp.Position + Vector3.new(0, 500, 0), 3)  -- fast escape upward
-                    end
+                    flyGoal = hrp and (hrp.Position + Vector3.new(0, 500, 0)) or nil  -- fast escape upward
                     engage.lastDmg = os.clock()  -- don't count heal time toward the timeout
                     targetBox.Set({ Content = string.format("HEALING... %d HP (waiting %d)", math.floor(hp), Settings.BHT_EngageHP or 7000) })
                 else
@@ -3189,6 +3199,7 @@ task.spawn(function()
                     else
                         targetBox.Set({ Content = "No valid opponent" })
                         engage.target = nil
+                        flyGoal = nil
                         stopFlight()
                     end
                 end
@@ -3196,6 +3207,7 @@ task.spawn(function()
         else
             engage.target = nil
             healing = false
+            flyGoal = nil
             stopFlight()
         end
         task.wait(0.03)
