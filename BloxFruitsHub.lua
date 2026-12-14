@@ -2606,8 +2606,10 @@ local raceBox = UI:addParagraph(tab, "Race / V4", "Race: -   V4: -   Rage: -")
 local cdBox = UI:addParagraph(tab, "Cooldowns", "Melee: ready   Sword: ready")
 
 UI:addToggle(tab, "Combat Training (Melee + Sword)", false, function(v) Settings.BHT_Combat = v end)
+UI:addToggle(tab, "Use Skills Z/X/C", false, function(v) Settings.BHT_Skills = v end)
 UI:addSlider(tab, "Melee cooldown", 0.1, 3, 0.5, function(v) Settings.BHT_MeleeCD = v end)
 UI:addSlider(tab, "Sword cooldown", 0.1, 3, 0.5, function(v) Settings.BHT_SwordCD = v end)
+UI:addSlider(tab, "Skill cooldown", 0.5, 15, 5, function(v) Settings.BHT_SkillCD = v end)
 UI:addToggle(tab, "Auto Buso (during training)", false, function(v) Settings.BHT_AutoBuso = v end)
 UI:addToggle(tab, "Auto Ken (during training)", false, function(v) Settings.BHT_AutoKen = v end)
 
@@ -2628,7 +2630,22 @@ local function equipTool(tip)
     return nil
 end
 
--- Melee first, then Sword, respecting cooldowns
+-- Skill spam (Z/X/C) with per-weapon cooldowns
+local skillLast = {}
+local function useSkills(prefix)
+    local now = os.clock()
+    local cd = Settings.BHT_SkillCD or 5
+    for _, key in ipairs({ "Z", "X", "C" }) do
+        local id = prefix .. "_" .. key
+        if now - (skillLast[id] or 0) >= cd then
+            Hub.pressKey(key)
+            skillLast[id] = now
+            task.wait(0.04)
+        end
+    end
+end
+
+-- Melee first, then Sword, respecting cooldowns (+ skills)
 local function doCombo()
     local now = os.clock()
     local mcd = Settings.BHT_MeleeCD or 0.5
@@ -2636,6 +2653,7 @@ local function doCombo()
     if now - meleeLast >= mcd then
         if equipTool("Melee") then
             Hub.Click()
+            if Settings.BHT_Skills then useSkills("Melee") end
             meleeLast = now
             return "Melee"
         end
@@ -2643,6 +2661,7 @@ local function doCombo()
     if now - swordLast >= scd then
         if equipTool("Sword") then
             Hub.Click()
+            if Settings.BHT_Skills then useSkills("Sword") end
             swordLast = now
             return "Sword"
         end
