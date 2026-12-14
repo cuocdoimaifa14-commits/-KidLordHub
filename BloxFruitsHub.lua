@@ -2960,25 +2960,8 @@ local function getOpponent()
     return best, bestDist
 end
 
--- flight via BodyVelocity (real movement, not teleport)
-local flightBV = nil
-local function ensureBV()
-    local hrp = Hub.getHRP()
-    if not hrp then return nil end
-    if not flightBV or not flightBV.Parent then
-        flightBV = Instance.new("BodyVelocity")
-        flightBV.Name = "KHFlight"
-        flightBV.MaxForce = Vector3.new(1e6, 1e6, 1e6)
-        flightBV.P = 20000
-        flightBV.Parent = hrp
-    end
-    return flightBV
-end
-
-local smoothedVel = Vector3.new(0, 0, 0)
-local lastFlyPos = nil
-local stuckTime = 0
-
+-- Flight: smooth per-frame CFrame stepping (always moves, never fights physics)
+local flightBV = nil  -- kept for a "hover" anchor while attacking
 local function setCharCollide(canCollide)
     local char = Hub.getCharacter()
     if not char then return end
@@ -2992,39 +2975,28 @@ local function flyTo(goalPos, speedMult)
     if not hrp then return end
     local delta = goalPos - hrp.Position
     local dist = delta.Magnitude
-    if dist < 0.5 then
-        smoothedVel = Vector3.new(0, 0, 0)
-        if flightBV then flightBV.Velocity = Vector3.new(0, 0, 0) end
-        return
-    end
+    if dist < 0.5 then return end
     local dir = delta.Unit
     local speed = math.clamp(dist * 10, 150, 600 * (speedMult or Settings.BHT_FlySpeed or 1))
 
-    -- noclip while flying so nothing eats our velocity
-    setCharCollide(false)
+    setCharCollide(false)  -- pass through everything
 
-    -- primary: BodyVelocity (real movement)
-    local bv = ensureBV()
-    if bv then
-        smoothedVel = smoothedVel:Lerp(dir * speed, 0.5)
-        bv.Velocity = smoothedVel
-    end
-    pcall(function() hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0) end)
-
-    -- stuck detection -> guaranteed direct CFrame step
-    if lastFlyPos then
-        if (hrp.Position - lastFlyPos).Magnitude < 0.4 then
-            stuckTime = stuckTime + 0.03
+    -- step toward the goal this frame (move the whole character, not just HRP)
+    local char = Hub.getCharacter()
+    local step = math.min(dist, speed * 0.03)
+    pcall(function()
+        if char then
+            char:PivotTo(hrp.CFrame + dir * step)
         else
-            stuckTime = 0
+            hrp.CFrame = hrp.CFrame + dir * step
         end
-    end
-    lastFlyPos = hrp.Position
-    if stuckTime >= 0.15 then
-        local step = math.min(dist, speed * 0.03)
-        hrp.CFrame = hrp.CFrame + dir * step
-        stuckTime = 0
-    end
+    end)
+
+    -- keep upright + kill leftover velocity so we don't get flung
+    pcall(function()
+        hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+        hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+    end)
 end
 
 -- Persistent NoClip toggle (independent of flight)
@@ -3053,9 +3025,6 @@ local function followAim(target)
 end
 
 local function stopFlight()
-    smoothedVel = Vector3.new(0, 0, 0)
-    stuckTime = 0
-    lastFlyPos = nil
     if flightBV then
         pcall(function() flightBV:Destroy() end)
         flightBV = nil
