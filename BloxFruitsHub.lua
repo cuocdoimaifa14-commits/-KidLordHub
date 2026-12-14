@@ -426,7 +426,7 @@ UI.collapsed = false
 
 -- Logo: upload the PNG to Roblox as a Decal/Image, paste the asset ID below.
 UI.Logo = {
-    AssetId = 80218380875951, -- Roblox Decal/Image asset ID
+    AssetId = 86968642403559, -- Roblox Decal/Image asset ID
     Url = "https://i.ibb.co/23Z93p0G/Bi-u-t-ng-v-ng-mi-n-Kidlord-Hub-r-c-ng.png",
 }
 
@@ -531,36 +531,39 @@ end
 -- Build a circular avatar (logo image or gold "K" fallback)
 function UI:createAvatar(parent, size)
     local t = self:getTheme()
-    local avatar = Instance.new("ImageLabel")
-    avatar.Size = UDim2.new(0, size, 0, size)
-    avatar.BackgroundColor3 = Color3.fromRGB(20, 30, 52)
-    avatar.BorderSizePixel = 0
-    avatar.Image = ""
-    avatar.ScaleType = Enum.ScaleType.Crop
-    if UI.Logo.AssetId then
-        avatar.Image = "rbxassetid://" .. tostring(UI.Logo.AssetId)
-    end
-    avatar.Parent = parent
-    Instance.new("UICorner", avatar).CornerRadius = UDim.new(1, 0)
+    local container = Instance.new("Frame")
+    container.Size = UDim2.new(0, size, 0, size)
+    container.BackgroundColor3 = Color3.fromRGB(20, 30, 52)
+    container.BorderSizePixel = 0
+    container.Parent = parent
+    Instance.new("UICorner", container).CornerRadius = UDim.new(1, 0)
 
     local stroke = Instance.new("UIStroke")
     stroke.Name = "Outline"
     stroke.Thickness = 2
     stroke.Color = t.gold
-    stroke.Parent = avatar
+    stroke.Parent = container
 
-    if not UI.Logo.AssetId then
-        local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(1, 0, 1, 0)
-        lbl.BackgroundTransparency = 1
-        lbl.Font = Enum.Font.GothamBlack
-        lbl.TextSize = math.floor(size * 0.42)
-        lbl.TextColor3 = t.gold
-        lbl.Text = "K"
-        lbl.Parent = avatar
+    local fallback = Instance.new("TextLabel")
+    fallback.Size = UDim2.new(1, 0, 1, 0)
+    fallback.BackgroundTransparency = 1
+    fallback.Font = Enum.Font.GothamBlack
+    fallback.TextSize = math.floor(size * 0.42)
+    fallback.TextColor3 = t.gold
+    fallback.Text = "K"
+    fallback.Parent = container
+
+    local img = Instance.new("ImageLabel")
+    img.Size = UDim2.new(1, 0, 1, 0)
+    img.BackgroundTransparency = 1
+    img.BorderSizePixel = 0
+    img.ScaleType = Enum.ScaleType.Crop
+    if UI.Logo.AssetId then
+        img.Image = "rbxassetid://" .. tostring(UI.Logo.AssetId)
     end
+    img.Parent = container
 
-    return avatar
+    return container
 end
 
 function UI:create()
@@ -615,6 +618,7 @@ function UI:create()
     TitleBar.Size = UDim2.new(1, 0, 0, 52)
     TitleBar.BackgroundColor3 = self:getTheme().bar
     TitleBar.BorderSizePixel = 0
+    TitleBar.Active = true
     TitleBar.Parent = Main
     self.TitleBar = TitleBar
     local tc = Instance.new("UICorner", TitleBar)
@@ -768,8 +772,32 @@ function UI:create()
     dockScale.Parent = Dock
     self.DockScale = dockScale
 
+    -- Draggable dock (drag to move, click to reopen)
+    local dockDragging, dockDragStart, dockStartPos, dockMoved
+    Dock.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dockDragging = true
+            dockDragStart = input.Position
+            dockStartPos = Dock.Position
+            dockMoved = false
+            local conn
+            conn = input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dockDragging = false
+                    conn:Disconnect()
+                end
+            end)
+        end
+    end)
+    Dock.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement and dockDragging then
+            local delta = input.Position - dockDragStart
+            if delta.Magnitude > 4 then dockMoved = true end
+            Dock.Position = UDim2.new(dockStartPos.X.Scale, dockStartPos.X.Offset + delta.X, dockStartPos.Y.Scale, dockStartPos.Y.Offset + delta.Y)
+        end
+    end)
     Dock.MouseButton1Click:Connect(function()
-        self:expand()
+        if not dockMoved then self:expand() end
     end)
 
     -- Home key toggles collapse
@@ -936,6 +964,7 @@ function UI:addToggle(parent, name, default, callback)
     sw.Position = UDim2.new(1, -58, 0, 4)
     sw.BackgroundColor3 = default and t.green or t.knobOff
     sw.BorderSizePixel = 0
+    sw.Active = true
     sw.Parent = holder
     Instance.new("UICorner", sw).CornerRadius = UDim.new(1, 0)
 
@@ -1017,6 +1046,7 @@ function UI:addSlider(parent, name, min, max, default, callback)
     bar.Position = UDim2.new(0, 12, 0, 30)
     bar.BackgroundColor3 = t.holder2
     bar.BorderSizePixel = 0
+    bar.Active = true
     bar.Parent = holder
     Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
 
