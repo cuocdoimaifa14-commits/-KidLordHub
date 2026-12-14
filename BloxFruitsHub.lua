@@ -1539,23 +1539,30 @@ local function clearStun()
     local hrp = char:FindFirstChild("HumanoidRootPart")
     if not hum then return end
 
-    -- only intervene when there is an actual stun symptom
+    -- stun symptoms (PlatformStand / ragdoll states / frozen / seated)
+    local state = hum:GetState()
     local stunned = hum.PlatformStand or hum.Sit
-        or hum.WalkSpeed < 12
-        or hum:GetState() == Enum.HumanoidStateType.Physics
+        or state == Enum.HumanoidStateType.Physics
+        or state == Enum.HumanoidStateType.FallingDown
+        or state == Enum.HumanoidStateType.Ragdoll
+        or state == Enum.HumanoidStateType.PlatformStanding
         or (hrp and hrp.Anchored)
+        or hum.WalkSpeed < 1
     if not stunned then return end
 
     pcall(function()
         hum.PlatformStand = false
         if hum.Sit then hum.Sit = false end
-        if hum.WalkSpeed < 16 then hum.WalkSpeed = 16 end
-        if hum.JumpPower < 50 then hum.JumpPower = 50 end
         if hrp and hrp.Anchored then hrp.Anchored = false end
-        -- drop stun movers only
-        for _, v in pairs(char:GetChildren()) do
-            if v:IsA("BodyPosition") or v:IsA("BodyGyro") or v.Name:lower():find("stun") then
-                v:Destroy()
+        hum.WalkSpeed = 16
+        hum.JumpPower = 50
+        hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+        hum:ChangeState(Enum.HumanoidStateType.Running)
+        -- drop stun movers / welds
+        for _, v in pairs(char:GetDescendants()) do
+            if v:IsA("BodyPosition") or v:IsA("BodyGyro") or v:IsA("BodyAngularVelocity")
+                or v.Name:lower():find("stun") or v.Name:lower():find("ragdoll") then
+                pcall(function() v:Destroy() end)
             end
         end
     end)
@@ -1694,18 +1701,22 @@ local function getBounty()
     return nil
 end
 
--- Safe zone: part under WorldOrigin.SafeZones, within 400 studs and target HP >= 90%
+-- Safe zone: true if the character is inside any SafeZone part volume.
 local function isInSafeZone(character)
     if not character then return false end
     local hrp = character:FindFirstChild("HumanoidRootPart")
-    local hum = character:FindFirstChildOfClass("Humanoid")
-    if not hrp or not hum then return false end
+    if not hrp then return false end
     local worldOrigin = Workspace:FindFirstChild("WorldOrigin")
     local safeZones = worldOrigin and worldOrigin:FindFirstChild("SafeZones")
     if not safeZones then return false end
-    for _, part in pairs(safeZones:GetChildren()) do
+    local pos = hrp.Position
+    for _, part in pairs(safeZones:GetDescendants()) do
         if part:IsA("BasePart") then
-            if (part.Position - hrp.Position).Magnitude <= 400 and hum.Health / hum.MaxHealth >= 0.9 then
+            local rel = part.CFrame:PointToObjectSpace(pos)
+            local half = part.Size / 2
+            if math.abs(rel.X) <= half.X + 5
+                and math.abs(rel.Y) <= half.Y + 5
+                and math.abs(rel.Z) <= half.Z + 5 then
                 return true
             end
         end
@@ -1752,9 +1763,11 @@ local function isValidTarget(plr, hrp)
     local phrp = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChild("Humanoid")
     if not (phrp and hum and hum.Health > 0) then return false end
-    local lvl = getPlayerLevel(plr)
-    if lvl ~= nil and lvl < 2000 then return false end   -- only exclude when we KNOW it is low
-    if isInSafeZone(char) then return false end
+    if Settings.BHT_MinLevel then
+        local lvl = getPlayerLevel(plr)
+        if lvl ~= nil and lvl < Settings.BHT_MinLevel then return false end
+    end
+    if isInSafeZone(char) then return false end  -- never attack inside a safe zone
     if isBlacklisted(plr) then return false end
     local dist = (phrp.Position - hrp.Position).Magnitude
     if Settings.BHT_MaxDistance and dist > Settings.BHT_MaxDistance then return false end
@@ -1990,7 +2003,8 @@ UI:addSlider(tab, "Flee below HP", 100, 20000, 2000, function(v) Settings.BHT_Fl
 UI:addSlider(tab, "Re-engage above HP", 100, 20000, 7000, function(v) Settings.BHT_EngageHP = v end)
 UI:addSlider(tab, "Fly speed", 0.5, 3, 1, function(v) Settings.BHT_FlySpeed = v end)
 UI:addSlider(tab, "Switch target after (s)", 2, 30, 10, function(v) Settings.BHT_SwitchTime = v end)
-UI:addSlider(tab, "Search radius (studs)", 100, 5000, 2000, function(v) Settings.BHT_MaxDistance = v end)
+UI:addSlider(tab, "Search radius (studs)", 100, 10000, 10000, function(v) Settings.BHT_MaxDistance = v end)
+UI:addToggle(tab, "Only target Lv.2000+", false, function(v) Settings.BHT_MinLevel = v and 2000 or nil end)
 
 -- engage / aggro / lastSelfHP are forward-declared at the top of the module.
 
