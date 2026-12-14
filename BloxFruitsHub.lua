@@ -2761,7 +2761,15 @@ local function mySafeZone()
     return isInSafeZone(Hub.getCharacter())
 end
 
--- nearest opponent OUTSIDE safe zone
+-- target blacklist: skip a target that took no damage for 5s
+local targetBlacklist = {}  -- [playerName] = expireTime
+
+local function isBlacklisted(plr)
+    local exp = targetBlacklist[plr.Name]
+    return exp ~= nil and os.clock() < exp
+end
+
+-- nearest opponent OUTSIDE safe zone (and not blacklisted)
 local function getOpponent()
     local hrp = Hub.getHRP()
     if not hrp then return nil end
@@ -2771,7 +2779,7 @@ local function getOpponent()
             local char = plr.Character
             local phrp = char and char:FindFirstChild("HumanoidRootPart")
             local hum = char and char:FindFirstChild("Humanoid")
-            if phrp and hum and hum.Health > 0 and not isInSafeZone(char) then
+            if phrp and hum and hum.Health > 0 and not isInSafeZone(char) and not isBlacklisted(plr) then
                 local d = (phrp.Position - hrp.Position).Magnitude
                 if d < bestDist then best, bestDist = plr, d end
             end
@@ -2856,6 +2864,25 @@ UI:addToggle(tab, "Auto PvP (follow + aim + combo)", false, function(v)
 end)
 UI:addButton(tab, "Re-check Level / SafeZone", refreshPvPInfo)
 
+-- damage tracking: switch target if no damage dealt within 5s
+local BLACKLIST_TIME = 20
+local engage = { target = nil, lastHp = nil, lastDmg = 0 }
+
+local function checkDamageTimeout(plr, hum)
+    if engage.target ~= plr then
+        engage.target = plr
+        engage.lastHp = hum.Health
+        engage.lastDmg = os.clock()
+        return false
+    end
+    if hum.Health < (engage.lastHp or hum.Health) then
+        engage.lastHp = hum.Health
+        engage.lastDmg = os.clock()
+        return false
+    end
+    return (os.clock() - engage.lastDmg) >= 5
+end
+
 -- main PvP loop: follow + aim + combo
 task.spawn(function()
     while task.wait() do
@@ -2863,18 +2890,30 @@ task.spawn(function()
             pcall(function()
                 local target, dist = getOpponent()
                 if target then
-                    targetBox.Set({ Content = string.format("%s  [%d studs]", target.Name, math.floor(dist or 0)) })
-                    followAim(target)
-                    if dist and dist < 12 then
-                        doCombo()
-                        doHaki()
+                    local tchar = target.Character
+                    local thum = tchar and tchar:FindFirstChild("Humanoid")
+                    if thum and checkDamageTimeout(target, thum) then
+                        -- 5s no damage -> blacklist and switch
+                        targetBlacklist[target.Name] = os.clock() + BLACKLIST_TIME
+                        engage.target = nil
+                        targetBox.Set({ Content = target.Name .. " - no damage 5s, switching" })
+                        stopFlight()
+                    else
+                        targetBox.Set({ Content = string.format("%s  [%d studs]", target.Name, math.floor(dist or 0)) })
+                        followAim(target)
+                        if dist and dist < 12 then
+                            doCombo()
+                            doHaki()
+                        end
                     end
                 else
-                    targetBox.Set({ Content = "No opponent outside safe zone" })
+                    targetBox.Set({ Content = "No valid opponent" })
+                    engage.target = nil
                     stopFlight()
                 end
             end)
         else
+            engage.target = nil
             stopFlight()
         end
         task.wait(0.03)
