@@ -2976,39 +2976,65 @@ local function ensureBV()
 end
 
 local smoothedVel = Vector3.new(0, 0, 0)
+local lastFlyPos = nil
+local stuckTime = 0
+
+local function setCharCollide(canCollide)
+    local char = Hub.getCharacter()
+    if not char then return end
+    for _, p in pairs(char:GetDescendants()) do
+        if p:IsA("BasePart") then pcall(function() p.CanCollide = canCollide end) end
+    end
+end
+
 local function flyTo(goalPos, speedMult)
     local hrp = Hub.getHRP()
     if not hrp then return end
-    local bv = ensureBV()
-    if not bv then return end
     local delta = goalPos - hrp.Position
     local dist = delta.Magnitude
-    local maxSpeed = 550 * (speedMult or Settings.BHT_FlySpeed or 1)
-    local desired
-    if dist > 1.0 then
-        -- strong floor speed so we stick to a moving enemy; ramping up when far
-        local speed = math.clamp(dist * 10, 140, maxSpeed)
-        desired = delta.Unit * speed
-    else
-        desired = Vector3.new(0, 0, 0)
+    if dist < 0.5 then
+        smoothedVel = Vector3.new(0, 0, 0)
+        if flightBV then flightBV.Velocity = Vector3.new(0, 0, 0) end
+        return
     end
-    smoothedVel = smoothedVel:Lerp(desired, 0.5)  -- responsive tracking
-    if smoothedVel.Magnitude < 1 then smoothedVel = Vector3.new(0, 0, 0) end
-    bv.Velocity = smoothedVel
-    -- anti-fling: kill spin only (do NOT clamp our own flight velocity)
-    pcall(function()
-        hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
-    end)
+    local dir = delta.Unit
+    local speed = math.clamp(dist * 10, 150, 600 * (speedMult or Settings.BHT_FlySpeed or 1))
+
+    -- noclip while flying so nothing eats our velocity
+    setCharCollide(false)
+
+    -- primary: BodyVelocity (real movement)
+    local bv = ensureBV()
+    if bv then
+        smoothedVel = smoothedVel:Lerp(dir * speed, 0.5)
+        bv.Velocity = smoothedVel
+    end
+    pcall(function() hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0) end)
+
+    -- stuck detection -> guaranteed direct CFrame step
+    if lastFlyPos then
+        if (hrp.Position - lastFlyPos).Magnitude < 0.4 then
+            stuckTime = stuckTime + 0.03
+        else
+            stuckTime = 0
+        end
+    end
+    lastFlyPos = hrp.Position
+    if stuckTime >= 0.15 then
+        local step = math.min(dist, speed * 0.03)
+        hrp.CFrame = hrp.CFrame + dir * step
+        stuckTime = 0
+    end
 end
 
--- NoClip (pass through all obstacles)
-local function setNoClip(enabled)
-    local char = Hub.getCharacter()
-    if not char then return end
-    for _, part in pairs(char:GetDescendants()) do
-        if part:IsA("BasePart") then part.CanCollide = not enabled end
+-- Persistent NoClip toggle (independent of flight)
+task.spawn(function()
+    while task.wait(0.2) do
+        if Settings.BHT_NoClip then
+            pcall(function() setCharCollide(false) end)
+        end
     end
-end
+end)
 
 local function followAim(target)
     local hrp = Hub.getHRP()
@@ -3028,10 +3054,13 @@ end
 
 local function stopFlight()
     smoothedVel = Vector3.new(0, 0, 0)
+    stuckTime = 0
+    lastFlyPos = nil
     if flightBV then
         pcall(function() flightBV:Destroy() end)
         flightBV = nil
     end
+    pcall(function() setCharCollide(true) end)
 end
 
 local function refreshPvPInfo()
@@ -3139,11 +3168,6 @@ task.spawn(function()
                 end
                 lastSelfHP = hp
 
-                -- NoClip only while actually flying (avoid falling through map when idle)
-                if Settings.BHT_NoClip then
-                    if flightBV then setNoClip(true) else setNoClip(false) end
-                end
-
                 -- Heal / flee state machine
                 if Settings.BHT_AutoHeal and hum then
                     local fleeHP = Settings.BHT_FleeHP or 2000
@@ -3204,7 +3228,6 @@ task.spawn(function()
             engage.target = nil
             healing = false
             stopFlight()
-            if Settings.BHT_NoClip then setNoClip(false) end
         end
         task.wait(0.03)
     end
