@@ -2788,35 +2788,54 @@ local function getOpponent()
     return best, bestDist
 end
 
--- fly toward opponent using real movement (BodyVelocity), and aim camera
+-- flight via BodyVelocity (real movement, not teleport)
 local flightBV = nil
-local function followAim(target)
+local function ensureBV()
+    local hrp = Hub.getHRP()
+    if not hrp then return nil end
+    if not flightBV or not flightBV.Parent then
+        flightBV = Instance.new("BodyVelocity")
+        flightBV.Name = "KHFlight"
+        flightBV.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+        flightBV.P = 5000
+        flightBV.Parent = hrp
+    end
+    return flightBV
+end
+
+local function flyTo(goalPos, speedMult)
+    local hrp = Hub.getHRP()
+    if not hrp then return end
+    local delta = goalPos - hrp.Position
+    local dist = delta.Magnitude
+    local bv = ensureBV()
+    if not bv then return end
+    if dist > 3 then
+        local speed = math.clamp(dist * 3, 60, 400) * (speedMult or Settings.BHT_FlySpeed or 1)
+        bv.Velocity = delta.Unit * speed
+    else
+        bv.Velocity = Vector3.new(0, 0, 0)
+    end
+end
+
+-- NoClip (pass through all obstacles)
+local function setNoClip(enabled)
     local char = Hub.getCharacter()
+    if not char then return end
+    for _, part in pairs(char:GetDescendants()) do
+        if part:IsA("BasePart") then part.CanCollide = not enabled end
+    end
+end
+
+local function followAim(target)
     local hrp = Hub.getHRP()
     local tchar = target and target.Character
     local thrp = tchar and tchar:FindFirstChild("HumanoidRootPart")
-    if not (hrp and thrp and char) then return end
+    if not (hrp and thrp) then return end
 
     local behind = thrp.Position - thrp.CFrame.LookVector * 4
-    local goalPos = behind + Vector3.new(0, 3, 0)
-    local delta = goalPos - hrp.Position
-    local dist = delta.Magnitude
+    flyTo(behind + Vector3.new(0, 3, 0))
 
-    if dist > 4 then
-        local speed = math.clamp(dist * 3, 60, 350) * (Settings.BHT_FlySpeed or 1)
-        if not flightBV or not flightBV.Parent then
-            flightBV = Instance.new("BodyVelocity")
-            flightBV.Name = "KHFlight"
-            flightBV.MaxForce = Vector3.new(1e5, 1e5, 1e5)
-            flightBV.P = 5000
-            flightBV.Parent = hrp
-        end
-        flightBV.Velocity = delta.Unit * speed
-    elseif flightBV then
-        flightBV.Velocity = Vector3.new(0, 0, 0)
-    end
-
-    -- aim camera at opponent
     local cam = Workspace.CurrentCamera
     if cam then
         local camGoal = CFrame.lookAt(cam.CFrame.Position, thrp.Position)
@@ -2864,6 +2883,12 @@ UI:addToggle(tab, "Auto PvP (follow + aim + combo)", false, function(v)
 end)
 UI:addButton(tab, "Re-check Level / SafeZone", refreshPvPInfo)
 
+UI:addLabel(tab, "SURVIVAL")
+UI:addToggle(tab, "NoClip (fly through walls)", false, function(v) Settings.BHT_NoClip = v end)
+UI:addToggle(tab, "Auto Heal (fly up when low HP)", false, function(v) Settings.BHT_AutoHeal = v end)
+UI:addSlider(tab, "Flee below HP", 100, 20000, 2000, function(v) Settings.BHT_FleeHP = v end)
+UI:addSlider(tab, "Re-engage above HP", 100, 20000, 7000, function(v) Settings.BHT_EngageHP = v end)
+
 -- damage tracking: switch target if no damage dealt within 5s
 local BLACKLIST_TIME = 20
 local engage = { target = nil, lastHp = nil, lastDmg = 0 }
@@ -2883,38 +2908,65 @@ local function checkDamageTimeout(plr, hum)
     return (os.clock() - engage.lastDmg) >= 5
 end
 
--- main PvP loop: follow + aim + combo
+-- main PvP loop: follow + aim + combo (+ heal/flee)
+local healing = false
 task.spawn(function()
     while task.wait() do
         if Settings.BHT_AutoPvP then
             pcall(function()
-                local target, dist = getOpponent()
-                if target then
-                    local tchar = target.Character
-                    local thum = tchar and tchar:FindFirstChild("Humanoid")
-                    if thum and checkDamageTimeout(target, thum) then
-                        -- 5s no damage -> blacklist and switch
-                        targetBlacklist[target.Name] = os.clock() + BLACKLIST_TIME
-                        engage.target = nil
-                        targetBox.Set({ Content = target.Name .. " - no damage 5s, switching" })
-                        stopFlight()
-                    else
-                        targetBox.Set({ Content = string.format("%s  [%d studs]", target.Name, math.floor(dist or 0)) })
-                        followAim(target)
-                        if dist and dist < 12 then
-                            doCombo()
-                            doHaki()
-                        end
-                    end
+                local char = Hub.getCharacter()
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                local hp = hum and hum.Health or 0
+
+                -- NoClip
+                if Settings.BHT_NoClip then setNoClip(true) end
+
+                -- Heal / flee state machine
+                if Settings.BHT_AutoHeal and hum then
+                    local fleeHP = Settings.BHT_FleeHP or 2000
+                    local engageHP = Settings.BHT_EngageHP or 7000
+                    if hp <= fleeHP then healing = true end
+                    if hp >= engageHP then healing = false end
                 else
-                    targetBox.Set({ Content = "No valid opponent" })
-                    engage.target = nil
-                    stopFlight()
+                    healing = false
+                end
+
+                if healing then
+                    local hrp = Hub.getHRP()
+                    if hrp then
+                        flyTo(hrp.Position + Vector3.new(0, 400, 0), 1.5)
+                    end
+                    targetBox.Set({ Content = string.format("HEALING... %d HP (waiting %d)", math.floor(hp), Settings.BHT_EngageHP or 7000) })
+                else
+                    local target, dist = getOpponent()
+                    if target then
+                        local tchar = target.Character
+                        local thum = tchar and tchar:FindFirstChild("Humanoid")
+                        if thum and checkDamageTimeout(target, thum) then
+                            targetBlacklist[target.Name] = os.clock() + BLACKLIST_TIME
+                            engage.target = nil
+                            targetBox.Set({ Content = target.Name .. " - no damage 5s, switching" })
+                            stopFlight()
+                        else
+                            targetBox.Set({ Content = string.format("%s  [%d studs]", target.Name, math.floor(dist or 0)) })
+                            followAim(target)
+                            if dist and dist < 12 then
+                                doCombo()
+                                doHaki()
+                            end
+                        end
+                    else
+                        targetBox.Set({ Content = "No valid opponent" })
+                        engage.target = nil
+                        stopFlight()
+                    end
                 end
             end)
         else
             engage.target = nil
+            healing = false
             stopFlight()
+            if Settings.BHT_NoClip then setNoClip(false) end
         end
         task.wait(0.03)
     end
