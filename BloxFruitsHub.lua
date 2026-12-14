@@ -2933,6 +2933,19 @@ end
 local function getOpponent()
     local hrp = Hub.getHRP()
     if not hrp then return nil end
+
+    -- aggro target (someone just hit us) takes priority
+    if aggro.name and os.clock() < aggro.expire then
+        local attacker = Players:FindFirstChild(aggro.name)
+        if attacker then
+            local ok, d = isValidTarget(attacker, hrp)
+            if ok then
+                lockedOpponent = attacker
+                return attacker, d
+            end
+        end
+    end
+
     if lockedOpponent then
         local ok, d = isValidTarget(lockedOpponent, hrp)
         if ok then return lockedOpponent, d end
@@ -2970,11 +2983,11 @@ local function flyTo(goalPos, speedMult)
     if not bv then return end
     local delta = goalPos - hrp.Position
     local dist = delta.Magnitude
-    local maxSpeed = 400 * (speedMult or Settings.BHT_FlySpeed or 1)
+    local maxSpeed = 550 * (speedMult or Settings.BHT_FlySpeed or 1)
     local desired
-    if dist > 1.5 then
-        -- keep a strong floor speed so we can track a moving enemy; cap when far
-        local speed = math.clamp(dist * 6, 90, maxSpeed)
+    if dist > 1.0 then
+        -- strong floor speed so we stick to a moving enemy; ramping up when far
+        local speed = math.clamp(dist * 10, 140, maxSpeed)
         desired = delta.Unit * speed
     else
         desired = Vector3.new(0, 0, 0)
@@ -3003,8 +3016,8 @@ local function followAim(target)
     local thrp = tchar and tchar:FindFirstChild("HumanoidRootPart")
     if not (hrp and thrp) then return end
 
-    -- hug the enemy (small fixed offset), independent of their facing
-    flyTo(thrp.Position + Vector3.new(0, 3, 0))
+    -- stick right on the enemy (tiny offset), independent of their facing
+    flyTo(thrp.Position + Vector3.new(0, 2, 0))
 
     local cam = Workspace.CurrentCamera
     if cam then
@@ -3065,8 +3078,30 @@ UI:addSlider(tab, "Flee below HP", 100, 20000, 2000, function(v) Settings.BHT_Fl
 UI:addSlider(tab, "Re-engage above HP", 100, 20000, 7000, function(v) Settings.BHT_EngageHP = v end)
 UI:addSlider(tab, "Fly speed", 0.5, 3, 1, function(v) Settings.BHT_FlySpeed = v end)
 
--- damage tracking: switch target if no damage dealt within 5s
+-- damage tracking: switch target if no damage dealt within 2.5s
 local engage = { target = nil, lastHp = nil, lastDmg = 0 }
+
+-- Aggro: when we take damage, lock onto the nearest player (likely attacker)
+local aggro = { name = nil, expire = 0 }
+local lastSelfHP = nil
+
+local function nearestPlayerToMe()
+    local hrp = Hub.getHRP()
+    if not hrp then return nil end
+    local best, bestDist = nil, math.huge
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= Hub.Player then
+            local char = plr.Character
+            local phrp = char and char:FindFirstChild("HumanoidRootPart")
+            local hum = char and char:FindFirstChild("Humanoid")
+            if phrp and hum and hum.Health > 0 then
+                local d = (phrp.Position - hrp.Position).Magnitude
+                if d < bestDist then best, bestDist = plr, d end
+            end
+        end
+    end
+    return best
+end
 
 local function checkDamageTimeout(plr, hum)
     if engage.target ~= plr then
@@ -3080,7 +3115,7 @@ local function checkDamageTimeout(plr, hum)
         engage.lastDmg = os.clock()
         return false
     end
-    return (os.clock() - engage.lastDmg) >= 5
+    return (os.clock() - engage.lastDmg) >= 2.5
 end
 
 -- main PvP loop: follow + aim + combo (+ heal/flee)
@@ -3092,6 +3127,17 @@ task.spawn(function()
                 local char = Hub.getCharacter()
                 local hum = char and char:FindFirstChildOfClass("Humanoid")
                 local hp = hum and hum.Health or 0
+
+                -- Aggro: if we just took damage, lock onto the nearest player
+                if lastSelfHP and hp < lastSelfHP then
+                    local attacker = nearestPlayerToMe()
+                    if attacker then
+                        aggro.name = attacker.Name
+                        aggro.expire = os.clock() + 8
+                        lockedOpponent = attacker
+                    end
+                end
+                lastSelfHP = hp
 
                 -- NoClip only while actually flying (avoid falling through map when idle)
                 if Settings.BHT_NoClip then
@@ -3111,9 +3157,9 @@ task.spawn(function()
                 if healing then
                     local hrp = Hub.getHRP()
                     if hrp then
-                        flyTo(hrp.Position + Vector3.new(0, 400, 0), 1.5)
+                        flyTo(hrp.Position + Vector3.new(0, 500, 0), 3)  -- fast escape upward
                     end
-                    engage.lastDmg = os.clock()  -- don't count heal time toward the 5s timeout
+                    engage.lastDmg = os.clock()  -- don't count heal time toward the timeout
                     targetBox.Set({ Content = string.format("HEALING... %d HP (waiting %d)", math.floor(hp), Settings.BHT_EngageHP or 7000) })
                 else
                     local target, dist = getOpponent()
@@ -3126,11 +3172,19 @@ task.spawn(function()
                             engage.lastDmg = os.clock()
                         end
                         if thum and inRange and checkDamageTimeout(target, thum) then
+                            -- couldn't damage this target: skip and grab the next nearest immediately
                             targetBlacklist[target.Name] = true
                             lockedOpponent = nil
                             engage.target = nil
-                            targetBox.Set({ Content = target.Name .. " - no damage 5s, skipped" })
-                            stopFlight()
+                            aggro.name = nil
+                            targetBox.Set({ Content = target.Name .. " - no damage, switching" })
+                            local nextT = getOpponent()
+                            if nextT then
+                                local nhrp = nextT.Character and nextT.Character:FindFirstChild("HumanoidRootPart")
+                                if nhrp then Hub.TP(nhrp.CFrame * CFrame.new(0, 5, 0)) end
+                            else
+                                stopFlight()
+                            end
                         else
                             targetBox.Set({ Content = string.format("%s Lv.%d  [%d studs]", target.Name, getPlayerLevel(target), math.floor(dist or 0)) })
                             followAim(target)
