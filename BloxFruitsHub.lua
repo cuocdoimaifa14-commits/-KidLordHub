@@ -2730,6 +2730,44 @@ local function doHaki()
     if Settings.BHT_AutoKen and not (char:FindFirstChild("HasKen") or char:FindFirstChild("Ken")) then Hub.pressKey("T") end
 end
 
+-- Anti-Stun: neutralise stun effects from enemy skills
+UI:addToggle(tab, "Anti-Stun", true, function(v) Settings.BHT_AntiStun = v end)
+
+local function clearStun()
+    local char = Hub.getCharacter()
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if hum then
+        pcall(function()
+            hum.PlatformStand = false
+            hum.Sit = false
+            if hum.WalkSpeed < 16 then hum.WalkSpeed = 16 end
+            if hum.JumpPower < 50 then hum.JumpPower = 50 end
+            hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+            hum:ChangeState(Enum.HumanoidStateType.Running)
+        end)
+    end
+    if hrp then
+        pcall(function()
+            hrp.Anchored = false
+        end)
+    end
+    -- remove stun body movers / constraints
+    for _, v in pairs(char:GetChildren()) do
+        if v:IsA("BodyPosition") or v:IsA("BodyGyro") or v.Name:lower():find("stun")
+            or v.Name:lower():find("root") and v:IsA("WeldConstraint") then
+            pcall(function() v:Destroy() end)
+        end
+    end
+end
+
+task.spawn(function()
+    while task.wait(0.1) do
+        if Settings.BHT_AntiStun ~= false then pcall(clearStun) end
+    end
+end)
+
 -- Unseat: press Space when stuck sitting on a chair/seat
 UI:addToggle(tab, "Auto Unseat (Space)", true, function(v) Settings.BHT_Unseat = v end)
 task.spawn(function()
@@ -2934,24 +2972,19 @@ local function flyTo(goalPos, speedMult)
     local dist = delta.Magnitude
     local maxSpeed = 400 * (speedMult or Settings.BHT_FlySpeed or 1)
     local desired
-    if dist > 6 then
-        -- fast when far, taper when close to avoid overshoot
-        local speed = math.clamp(dist * 6, 120, maxSpeed)
+    if dist > 1.5 then
+        -- keep a strong floor speed so we can track a moving enemy; cap when far
+        local speed = math.clamp(dist * 6, 90, maxSpeed)
         desired = delta.Unit * speed
-    elseif dist > 2 then
-        desired = delta.Unit * math.clamp(dist * 20, 20, 160)
     else
         desired = Vector3.new(0, 0, 0)
     end
-    smoothedVel = smoothedVel:Lerp(desired, 0.35)  -- smooth but responsive
+    smoothedVel = smoothedVel:Lerp(desired, 0.5)  -- responsive tracking
     if smoothedVel.Magnitude < 1 then smoothedVel = Vector3.new(0, 0, 0) end
     bv.Velocity = smoothedVel
-    -- anti-fling: kill spin so physics can't throw the character
+    -- anti-fling: kill spin only (do NOT clamp our own flight velocity)
     pcall(function()
         hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
-        if hrp.AssemblyLinearVelocity.Y > 250 then
-            hrp.AssemblyLinearVelocity = Vector3.new(hrp.AssemblyLinearVelocity.X, 250, hrp.AssemblyLinearVelocity.Z)
-        end
     end)
 end
 
