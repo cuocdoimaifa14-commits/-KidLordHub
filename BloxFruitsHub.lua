@@ -1469,7 +1469,7 @@ end
 -- Combo state machine: strict sequence, one action at a time.
 local combatState = { target = nil, hpBefore = nil, confirmed = false }
 local comboPhase = "Melee"
-local comboBusyUntil = 0
+local skillBusyUntil = 0
 
 local function doCombo(targetHum, targetName)
     if not targetHum then return nil end
@@ -1480,7 +1480,7 @@ local function doCombo(targetHum, targetName)
         combatState.hpBefore = targetHum.Health
         combatState.confirmed = false
         comboPhase = "Melee"
-        comboBusyUntil = 0
+        skillBusyUntil = 0
     end
 
     -- detect damage dealt since last sample
@@ -1489,31 +1489,27 @@ local function doCombo(targetHum, targetName)
     end
     combatState.hpBefore = targetHum.Health
 
-    -- don't act while the previous action (click/skill) is still animating
-    if now < comboBusyUntil then return comboPhase end
-
     -- equip current phase weapon (fallback to the other if missing)
     if not equipTool(comboPhase) then
         comboPhase = (comboPhase == "Melee") and "Sword" or "Melee"
         if not equipTool(comboPhase) then return nil end
     end
 
-    -- 1) normal attack first (respects its own cooldown)
+    -- 1) normal attack (respects its own cooldown)
     local lastFor = (comboPhase == "Melee") and meleeLast or swordLast
     local cdFor = (comboPhase == "Melee") and (Settings.BHT_MeleeCD or 0.5) or (Settings.BHT_SwordCD or 0.5)
     if now - lastFor >= cdFor then
         Hub.Click()
         if comboPhase == "Melee" then meleeLast = now else swordLast = now end
-        comboBusyUntil = now + 0.12
     end
 
-    -- 2) skills one at a time, only after the target has actually taken damage
-    if Settings.BHT_Skills and combatState.confirmed then
+    -- 2) skills one at a time (independent cooldown; don't let click block them)
+    if Settings.BHT_Skills and combatState.confirmed and now >= skillBusyUntil then
         local key = nextPhaseSkill(comboPhase)
         if key then
             Hub.pressKey(key)
             skillLast[comboPhase .. "_" .. key] = os.clock()
-            comboBusyUntil = os.clock() + 0.25
+            skillBusyUntil = now + 0.25  -- space skills out, one per 0.25s
         else
             -- this weapon's skills are all on cooldown: switch if the other is ready
             local other = (comboPhase == "Melee") and "Sword" or "Melee"
@@ -1850,6 +1846,48 @@ task.spawn(function()
     end
 end)
 
+-- Invisibility ("tàn hình"): hide local character visuals + effects.
+-- NOTE: fully preventing OTHER players from seeing you is server-side and not
+-- possible from a client script; this hides your own view and removes effects.
+local function setInvisible(on)
+    local char = Hub.getCharacter()
+    if not char then return end
+    for _, v in pairs(char:GetDescendants()) do
+        if v:IsA("BasePart") then
+            pcall(function()
+                v.LocalTransparencyModifier = on and 1 or 0
+                v.Transparency = on and 1 or (v:GetAttribute("origTransparency") or 0)
+                if not on then v.Transparency = 0 end
+            end)
+        elseif v:IsA("Decal") or v:IsA("Texture") then
+            pcall(function() v.Transparency = on and 1 or 0 end)
+        elseif v:IsA("Trail") or v:IsA("ParticleEmitter") or v:IsA("Beam") or v:IsA("Fire") or v:IsA("Smoke") then
+            pcall(function() v.Enabled = not on end)
+        elseif v:IsA("BillboardGui") or v:IsA("Accessory") then
+            pcall(function() v.Enabled = not on end)
+        end
+    end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then
+        pcall(function()
+            local nameTag = hum:FindFirstChild("Health") or char:FindFirstChild("Humanoid") and char.Humanoid:FindFirstChild("Health")
+        end)
+    end
+end
+
+task.spawn(function()
+    local applied = false
+    while task.wait(0.3) do
+        if Settings.BHT_Invisible then
+            pcall(function() setInvisible(true) end)
+            applied = true
+        elseif applied then
+            pcall(function() setInvisible(false) end)
+            applied = false
+        end
+    end
+end)
+
 -- Flight target, consumed by the dedicated per-frame flight loop (not the combat loop)
 local flyGoal = nil
 local function setFlyGoal(v) flyGoal = v; sharedState.flyGoal = v end
@@ -1941,6 +1979,7 @@ end)
 
 UI:addLabel(tab, "SURVIVAL")
 UI:addToggle(tab, "NoClip (fly through walls)", false, function(v) Settings.BHT_NoClip = v end)
+UI:addToggle(tab, "Invisible (tàn hình)", false, function(v) Settings.BHT_Invisible = v end)
 UI:addToggle(tab, "Auto Heal (fly up when low HP)", false, function(v) Settings.BHT_AutoHeal = v end)
 UI:addSlider(tab, "Flee below HP", 100, 20000, 2000, function(v) Settings.BHT_FleeHP = v end)
 UI:addSlider(tab, "Re-engage above HP", 100, 20000, 7000, function(v) Settings.BHT_EngageHP = v end)
