@@ -2780,15 +2780,20 @@ local function mySafeZone()
     return isInSafeZone(Hub.getCharacter())
 end
 
--- target blacklist: skip a target that took no damage for 5s
-local targetBlacklist = {}  -- [playerName] = expireTime
+-- target blacklist: permanently skip a target that took no damage for 5s
+local targetBlacklist = {}  -- [playerName] = true
 
 local function isBlacklisted(plr)
-    local exp = targetBlacklist[plr.Name]
-    return exp ~= nil and os.clock() < exp
+    return targetBlacklist[plr.Name] == true
 end
 
--- nearest opponent OUTSIDE safe zone (and not blacklisted)
+local function getPlayerLevel(plr)
+    local data = plr:FindFirstChild("Data")
+    local lvl = data and data:FindFirstChild("Level")
+    return lvl and lvl.Value or 0
+end
+
+-- nearest opponent OUTSIDE safe zone, level >= 2000, not blacklisted
 local function getOpponent()
     local hrp = Hub.getHRP()
     if not hrp then return nil end
@@ -2798,7 +2803,10 @@ local function getOpponent()
             local char = plr.Character
             local phrp = char and char:FindFirstChild("HumanoidRootPart")
             local hum = char and char:FindFirstChild("Humanoid")
-            if phrp and hum and hum.Health > 0 and not isInSafeZone(char) and not isBlacklisted(plr) then
+            if phrp and hum and hum.Health > 0
+                and getPlayerLevel(plr) >= 2000
+                and not isInSafeZone(char)
+                and not isBlacklisted(plr) then
                 local d = (phrp.Position - hrp.Position).Magnitude
                 if d < bestDist then best, bestDist = plr, d end
             end
@@ -2901,6 +2909,10 @@ UI:addToggle(tab, "Auto PvP (follow + aim + combo)", false, function(v)
     Settings.BHT_AutoPvP = v
 end)
 UI:addButton(tab, "Re-check Level / SafeZone", refreshPvPInfo)
+UI:addButton(tab, "Clear target blacklist", function()
+    for k in pairs(targetBlacklist) do targetBlacklist[k] = nil end
+    Hub.Notify("PvP", "Blacklist cleared.", 3)
+end)
 
 UI:addLabel(tab, "SURVIVAL")
 UI:addToggle(tab, "NoClip (fly through walls)", false, function(v) Settings.BHT_NoClip = v end)
@@ -2909,7 +2921,6 @@ UI:addSlider(tab, "Flee below HP", 100, 20000, 2000, function(v) Settings.BHT_Fl
 UI:addSlider(tab, "Re-engage above HP", 100, 20000, 7000, function(v) Settings.BHT_EngageHP = v end)
 
 -- damage tracking: switch target if no damage dealt within 5s
-local BLACKLIST_TIME = 20
 local engage = { target = nil, lastHp = nil, lastDmg = 0 }
 
 local function checkDamageTimeout(plr, hum)
@@ -2962,9 +2973,9 @@ task.spawn(function()
                         local tchar = target.Character
                         local thum = tchar and tchar:FindFirstChild("Humanoid")
                         if thum and checkDamageTimeout(target, thum) then
-                            targetBlacklist[target.Name] = os.clock() + BLACKLIST_TIME
+                            targetBlacklist[target.Name] = true
                             engage.target = nil
-                            targetBox.Set({ Content = target.Name .. " - no damage 5s, switching" })
+                            targetBox.Set({ Content = target.Name .. " - no damage 5s, skipped" })
                             stopFlight()
                         else
                             targetBox.Set({ Content = string.format("%s  [%d studs]", target.Name, math.floor(dist or 0)) })
