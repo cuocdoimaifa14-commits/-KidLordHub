@@ -1453,21 +1453,18 @@ local function phaseHasSkill(prefix)
     return false
 end
 
--- fire every off-cooldown skill of this weapon
-local function firePhaseSkills(prefix)
+-- next off-cooldown skill of this weapon (Z -> X -> C), or nil
+local function nextPhaseSkill(prefix)
     for _, key in ipairs(SKILL_KEYS) do
-        if skillReady(prefix, key) then
-            Hub.pressKey(key)
-            skillLast[prefix .. "_" .. key] = os.clock()
-            task.wait(0.05)
-        end
+        if skillReady(prefix, key) then return key end
     end
+    return nil
 end
 
--- Combo state machine: stay on one weapon until all its skills are used,
--- then switch. Never ping-pong.
+-- Combo state machine: strict sequence, one action at a time.
 local combatState = { target = nil, hpBefore = nil, confirmed = false }
 local comboPhase = "Melee"
+local comboBusyUntil = 0
 
 local function doCombo(targetHum, targetName)
     if not targetHum then return nil end
@@ -1478,16 +1475,17 @@ local function doCombo(targetHum, targetName)
         combatState.hpBefore = targetHum.Health
         combatState.confirmed = false
         comboPhase = "Melee"
+        comboBusyUntil = 0
     end
-    -- any drop since the last sample means we landed damage
+
+    -- detect damage dealt since last sample
     if combatState.hpBefore and targetHum.Health < combatState.hpBefore then
         combatState.confirmed = true
     end
-    -- always re-sample AFTER checking, so the next tick can detect the drop
     combatState.hpBefore = targetHum.Health
 
-    local mcd = Settings.BHT_MeleeCD or 0.5
-    local scd = Settings.BHT_SwordCD or 0.5
+    -- don't act while the previous action (click/skill) is still animating
+    if now < comboBusyUntil then return comboPhase end
 
     -- equip current phase weapon (fallback to the other if missing)
     if not equipTool(comboPhase) then
@@ -1495,21 +1493,26 @@ local function doCombo(targetHum, targetName)
         if not equipTool(comboPhase) then return nil end
     end
 
-    -- normal attack for the current weapon
+    -- 1) normal attack first (respects its own cooldown)
     local lastFor = (comboPhase == "Melee") and meleeLast or swordLast
-    local cdFor = (comboPhase == "Melee") and mcd or scd
+    local cdFor = (comboPhase == "Melee") and (Settings.BHT_MeleeCD or 0.5) or (Settings.BHT_SwordCD or 0.5)
     if now - lastFor >= cdFor then
         Hub.Click()
         if comboPhase == "Melee" then meleeLast = now else swordLast = now end
+        comboBusyUntil = now + 0.12
     end
 
-    -- skills (only after normal hits confirmed damage)
+    -- 2) skills one at a time, only after the target has actually taken damage
     if Settings.BHT_Skills and combatState.confirmed then
-        firePhaseSkills(comboPhase)
-        -- switch only when current skills are spent AND the other has one ready
-        if not phaseHasSkill(comboPhase) then
+        local key = nextPhaseSkill(comboPhase)
+        if key then
+            Hub.pressKey(key)
+            skillLast[comboPhase .. "_" .. key] = os.clock()
+            comboBusyUntil = os.clock() + 0.25
+        else
+            -- this weapon's skills are all on cooldown: switch if the other is ready
             local other = (comboPhase == "Melee") and "Sword" or "Melee"
-            if phaseHasSkill(other) then comboPhase = other end
+            if nextPhaseSkill(other) then comboPhase = other end
         end
     end
     return comboPhase
@@ -1580,7 +1583,8 @@ end)
 
 task.spawn(function()
     while task.wait() do
-        if Settings.BHT_Combat then
+        -- don't fight over doCombo with the PvP loop
+        if Settings.BHT_Combat and not Settings.BHT_AutoPvP then
             pcall(function()
                 -- prefer an enemy PLAYER, fall back to an NPC only if none
                 local plr = lockedOpponent or nearestPlayerToMe()
