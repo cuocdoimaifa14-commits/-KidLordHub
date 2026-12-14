@@ -1807,7 +1807,9 @@ local function flyTo(goalPos, speedMult)
         noclipActive = true
     end
 
-    local goal = CFrame.new(goalPos) * (hrp.CFrame - hrp.CFrame.Position)  -- keep rotation
+    -- move toward the goal AND face it (aim), so skills fire in the right direction
+    local dir = goalPos - hrp.Position
+    local goal = (dir.Magnitude > 0.1) and CFrame.lookAt(goalPos, goalPos + dir.Unit) or CFrame.new(goalPos)
     local factor = math.clamp(0.6 * (speedMult or Settings.BHT_FlySpeed or 1), 0.1, 0.95)
     pcall(function()
         hrp.CFrame = hrp.CFrame:Lerp(goal, factor)
@@ -1852,11 +1854,8 @@ local function followAim(target)
     end
     flyGoal = thrp.Position + Vector3.new(0, 2, 0)
 
-    -- face the target: rotate the CHARACTER (so attacks aim at them), not just the camera
-    local hrp = Hub.getHRP()
-    if hrp then
-        hrp.CFrame = CFrame.new(hrp.Position, thrp.Position)
-    end
+    -- NOTE: character facing is handled by the flight loop (flyTo), not here,
+    -- to avoid two writers fighting over HumanoidRootPart.CFrame.
 
     local cam = Workspace.CurrentCamera
     if cam then
@@ -1870,8 +1869,11 @@ task.spawn(function()
     RunService.RenderStepped:Connect(function()
         if Settings.BHT_AutoPvP then
             if not sharedState.healing then
-                -- resolve goal live from the locked opponent each frame
+                -- acquire a target here too, so flight never stalls on a stale/nil lock
                 local tgt = lockedOpponent
+                if not (tgt and tgt.Parent and tgt.Character and tgt.Character:FindFirstChild("HumanoidRootPart")) then
+                    tgt = getOpponent()
+                end
                 local thrp = tgt and tgt.Character and tgt.Character:FindFirstChild("HumanoidRootPart")
                 if thrp then flyGoal = thrp.Position + Vector3.new(0, 2, 0) end
             else
