@@ -2517,17 +2517,18 @@ end)
 
 _load([==[
 --[[ Module: BOUNTY HUNTER TRAINING
-     FPS Boost + Combat Training (Melee/Sword) + PvP Training.
+     FPS Boost + Combat Training (Melee/Sword) + PvP Training (follow/aim/combo).
      Self-contained; does not touch other modules. ]]
 local Hub = getgenv().BFHub
 local UI = Hub.UI
 local Settings = Hub.Settings
 local Workspace = Hub.Services.Workspace
+local Players = Hub.Services.Players
 
 local tab = UI:addTab("Bounty")
 
 -- ===================================================================
--- 1. FPS BOOST
+-- 1. FPS BOOST (aggressive -> flat gray, remove everything visual)
 -- ===================================================================
 UI:addLabel(tab, "1. FPS BOOST")
 
@@ -2535,43 +2536,61 @@ local function applyFPSBoost()
     local Lighting = game:GetService("Lighting")
     pcall(function()
         Lighting.GlobalShadows = false
-        Lighting.Brightness = 1
-        Lighting.FogEnd = 100000
+        Lighting.Brightness = 2
+        Lighting.ClockTime = 12
+        Lighting.FogEnd = 1e6
+        Lighting.FogStart = 0
+        Lighting.FogColor = Color3.fromRGB(128, 128, 128)
+        Lighting.Ambient = Color3.fromRGB(128, 128, 128)
+        Lighting.OutdoorAmbient = Color3.fromRGB(128, 128, 128)
         Lighting.EnvironmentDiffuseScale = 0
         Lighting.EnvironmentSpecularScale = 0
-        Lighting.Ambient = Color3.fromRGB(90, 90, 90)
-        Lighting.OutdoorAmbient = Color3.fromRGB(90, 90, 90)
+        Lighting.ExposureCompensation = 0
     end)
     for _, v in pairs(Lighting:GetChildren()) do
-        if v:IsA("PostEffect") then
-            pcall(function() v.Enabled = false end)
+        if v:IsA("PostEffect") or v:IsA("Atmosphere") or v:IsA("Sky") or v:IsA("Clouds") then
+            pcall(function() v:Destroy() end)
         end
     end
     local toDelete = {}
     for _, v in pairs(Workspace:GetDescendants()) do
-        if v:IsA("ParticleEmitter") or v:IsA("Smoke") or v:IsA("Fire") or v:IsA("Sparkles") or v:IsA("Trail") or v:IsA("Beam") then
+        if v:IsA("ParticleEmitter") or v:IsA("Smoke") or v:IsA("Fire") or v:IsA("Sparkles")
+            or v:IsA("Trail") or v:IsA("Beam") then
             pcall(function() v.Enabled = false end)
-        elseif v:IsA("Decal") then
-            pcall(function() v.Transparency = 1 end)
-        elseif v:IsA("Texture") then
-            pcall(function() v.Transparency = 1 end)
-        elseif v:IsA("BasePart") and v.Name:match("Grass|Leaf|Plant|Bush|Pebble|Grain|Petal|Pollen|Dust") then
-            table.insert(toDelete, v)
+        elseif v:IsA("PointLight") or v:IsA("SpotLight") or v:IsA("SurfaceLight") then
+            pcall(function() v:Destroy() end)
+        elseif v:IsA("Decal") or v:IsA("Texture") then
+            pcall(function() v:Destroy() end)
+        elseif v:IsA("BasePart") then
+            local decorative = v.Name:match("Grass|Leaf|Plant|Bush|Pebble|Grain|Petal|Pollen|Dust|Flower|Weed|Vine|Rock")
+            if decorative and not v:FindFirstChildOfClass("Humanoid") and not v:FindFirstChildWhichIsA("Humanoid") then
+                table.insert(toDelete, v)
+            end
         end
     end
     for _, v in ipairs(toDelete) do
         pcall(function() v:Destroy() end)
     end
+    pcall(function()
+        local Terrain = Workspace:FindFirstChildOfClass("Terrain")
+        if Terrain then
+            Terrain.WaterWaveSize = 0
+            Terrain.WaterWaveSpeed = 0
+            Terrain.WaterReflectance = 0
+            Terrain.WaterTransparency = 1
+        end
+    end)
 end
 
-UI:addToggle(tab, "FPS Boost (lowest graphics)", false, function(v) Settings.BHT_FPS = v end)
+UI:addToggle(tab, "FPS Boost (gray / lowest)", false, function(v) Settings.BHT_FPS = v end)
 UI:addButton(tab, "Apply FPS Boost now", function()
     pcall(applyFPSBoost)
-    Hub.Notify("FPS Boost", "Applied low graphics.", 3)
+    Hub.Notify("FPS Boost", "Applied flat gray low graphics.", 3)
 end)
+UI:addParagraph(tab, "Note", "One-way: removed effects/textures are not restored.")
 
 task.spawn(function()
-    while task.wait(15) do
+    while task.wait(20) do
         if Settings.BHT_FPS then pcall(applyFPSBoost) end
     end
 end)
@@ -2609,35 +2628,44 @@ local function equipTool(tip)
     return nil
 end
 
+-- Melee first, then Sword, respecting cooldowns
+local function doCombo()
+    local now = os.clock()
+    local mcd = Settings.BHT_MeleeCD or 0.5
+    local scd = Settings.BHT_SwordCD or 0.5
+    if now - meleeLast >= mcd then
+        if equipTool("Melee") then
+            Hub.Click()
+            meleeLast = now
+            return "Melee"
+        end
+    end
+    if now - swordLast >= scd then
+        if equipTool("Sword") then
+            Hub.Click()
+            swordLast = now
+            return "Sword"
+        end
+    end
+    return nil
+end
+
+local function doHaki()
+    local char = Hub.getCharacter()
+    if not char then return end
+    if Settings.BHT_AutoBuso and not char:FindFirstChild("HasBuso") then Hub.Invoke("Buso") end
+    if Settings.BHT_AutoKen and not (char:FindFirstChild("HasKen") or char:FindFirstChild("Ken")) then Hub.pressKey("T") end
+end
+
 task.spawn(function()
     while task.wait() do
         if Settings.BHT_Combat then
             pcall(function()
-                local now = os.clock()
-                local mcd = Settings.BHT_MeleeCD or 0.5
-                local scd = Settings.BHT_SwordCD or 0.5
-                if now - meleeLast >= mcd then
-                    if equipTool("Melee") then
-                        Hub.Click()
-                        meleeLast = now
-                    end
-                elseif now - swordLast >= scd then
-                    if equipTool("Sword") then
-                        Hub.Click()
-                        swordLast = now
-                    end
-                end
-                if Settings.BHT_AutoBuso then
-                    local char = Hub.getCharacter()
-                    if char and not char:FindFirstChild("HasBuso") then Hub.Invoke("Buso") end
-                end
-                if Settings.BHT_AutoKen then
-                    local char = Hub.getCharacter()
-                    if char and not (char:FindFirstChild("HasKen") or char:FindFirstChild("Ken")) then Hub.pressKey("T") end
-                end
+                doCombo()
+                doHaki()
             end)
         end
-        task.wait(0.05)
+        task.wait(0.03)
     end
 end)
 
@@ -2688,14 +2716,15 @@ task.spawn(function()
 end)
 
 -- ===================================================================
--- 3. PVP TRAINING
+-- 3. PVP TRAINING (target -> follow -> aim -> combo)
 -- ===================================================================
 UI:addLabel(tab, "3. PVP TRAINING")
 
 local pvpBox = UI:addParagraph(tab, "PvP", "Level check: -")
+local targetBox = UI:addParagraph(tab, "Target", "No opponent")
 local sessionBox = UI:addParagraph(tab, "Session (5 min)", "Not started")
 
-local pvpSession = { active = false, start = 0, deaths = 0, bounty0 = nil, lastDead = false }
+local pvpSession = { active = false, start = 0, deaths = 0, bounty0 = nil, lastDead = false, kills = 0 }
 
 local function getBounty()
     local ls = Hub.Player and Hub.Player:FindFirstChild("leaderstats")
@@ -2712,8 +2741,7 @@ end
 local function isSafeZone()
     local safe = false
     pcall(function()
-        local pg = Hub.Player.PlayerGui
-        for _, v in pairs(pg:GetDescendants()) do
+        for _, v in pairs(Hub.Player.PlayerGui:GetDescendants()) do
             if v:IsA("TextLabel") and v.Text:lower():find("safe zone", 1, true) then
                 safe = true
                 break
@@ -2721,6 +2749,42 @@ local function isSafeZone()
         end
     end)
     return safe
+end
+
+-- nearest opponent player
+local function getOpponent()
+    local hrp = Hub.getHRP()
+    if not hrp then return nil end
+    local best, bestDist = nil, math.huge
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= Hub.Player then
+            local char = plr.Character
+            local phrp = char and char:FindFirstChild("HumanoidRootPart")
+            local hum = char and char:FindFirstChild("Humanoid")
+            if phrp and hum and hum.Health > 0 then
+                local d = (phrp.Position - hrp.Position).Magnitude
+                if d < bestDist then best, bestDist = plr, d end
+            end
+        end
+    end
+    return best, bestDist
+end
+
+-- fly toward opponent (smooth) and aim at them
+local function followAim(target)
+    local hrp = Hub.getHRP()
+    local char = target and target.Character
+    local thrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not (hrp and thrp) then return end
+    local behind = thrp.Position - thrp.CFrame.LookVector * 4
+    local goal = CFrame.lookAt(behind, thrp.Position)
+    hrp.CFrame = hrp.CFrame:Lerp(goal, 0.4)
+    -- gentle camera aim
+    local cam = Workspace.CurrentCamera
+    if cam then
+        local camGoal = CFrame.lookAt(cam.CFrame.Position, thrp.Position)
+        cam.CFrame = cam.CFrame:Lerp(camGoal, 0.25)
+    end
 end
 
 local function refreshPvPInfo()
@@ -2733,30 +2797,50 @@ local function refreshPvPInfo()
 end
 refreshPvPInfo()
 
-UI:addToggle(tab, "PvP Training (track session)", false, function(v)
+UI:addToggle(tab, "Auto PvP (follow + aim + combo)", false, function(v)
     if v then
         local lvl = Hub.getLevel()
         if lvl < 2000 then
-            Hub.Notify("PvP Training", "Requires level 2000+ (you: " .. lvl .. ")", 5)
-            return
+            Hub.Notify("PvP", "Requires level 2000+ (you: " .. lvl .. ")", 5)
         end
         if isSafeZone() then
-            Hub.Notify("PvP Training", "You are in a Safe Zone.", 5)
+            Hub.Notify("PvP", "You are in a Safe Zone - can't damage players.", 5)
         end
         pvpSession.active = true
         pvpSession.start = os.clock()
         pvpSession.deaths = 0
+        pvpSession.kills = 0
         pvpSession.bounty0 = getBounty()
         pvpSession.lastDead = false
-        Hub.Notify("PvP Training", "Session started (5 min).", 3)
+        Hub.Notify("PvP", "Session started (5 min).", 3)
     else
         pvpSession.active = false
     end
-    Settings.BHT_PvP = v
+    Settings.BHT_AutoPvP = v
 end)
-
 UI:addButton(tab, "Re-check Level / SafeZone", refreshPvPInfo)
 
+-- main PvP loop: follow + aim + combo
+task.spawn(function()
+    while task.wait() do
+        if Settings.BHT_AutoPvP then
+            pcall(function()
+                local target, dist = getOpponent()
+                if target then
+                    targetBox.Set({ Content = string.format("%s  [%d studs]", target.Name, math.floor(dist or 0)) })
+                    followAim(target)
+                    doCombo()
+                    doHaki()
+                else
+                    targetBox.Set({ Content = "No opponent" })
+                end
+            end)
+        end
+        task.wait(0.03)
+    end
+end)
+
+-- 5-minute session stats
 task.spawn(function()
     while task.wait(1) do
         if pvpSession.active then
