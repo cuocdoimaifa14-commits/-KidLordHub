@@ -2972,24 +2972,43 @@ local function setCharCollide(canCollide)
     end
 end
 
+local noclipActive = false
+local flyWatch = { pos = nil, t = 0 }
+
 local function flyTo(goalPos, speedMult)
     local hrp = Hub.getHRP()
     if not hrp then return end
+    pcall(function() hrp.Anchored = false end)
+
+    if not noclipActive then
+        pcall(function() setCharCollide(false) end)
+        noclipActive = true
+    end
+
     local delta = goalPos - hrp.Position
     local dist = delta.Magnitude
-    if dist < 0.5 then return end
+    if dist < 1 then return end
     local dir = delta.Unit
-    local speed = math.clamp(dist * 10, 150, 600 * (speedMult or Settings.BHT_FlySpeed or 1))
-
-    setCharCollide(false)  -- pass through everything
-
-    -- move the HumanoidRootPart directly (its pivot IS the character's position)
+    local speed = math.clamp(dist * 8, 60, 300 * (speedMult or Settings.BHT_FlySpeed or 1))
     local step = math.min(dist, speed * 0.03)
+
     pcall(function()
         hrp.CFrame = hrp.CFrame + dir * step
         hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
         hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
     end)
+
+    -- watchdog: if we are not actually progressing, force a jump toward the goal
+    local now = os.clock()
+    if not flyWatch.pos then flyWatch.pos = hrp.Position; flyWatch.t = now end
+    if now - flyWatch.t > 0.5 then
+        local moved = (hrp.Position - flyWatch.pos).Magnitude
+        if moved < 5 and dist > 15 then
+            pcall(function() hrp.CFrame = CFrame.new(goalPos) end)
+        end
+        flyWatch.pos = hrp.Position
+        flyWatch.t = now
+    end
 end
 
 -- Debug readout (updated by the flight loop, throttled)
@@ -3049,6 +3068,8 @@ local function stopFlight()
         pcall(function() flightBV:Destroy() end)
         flightBV = nil
     end
+    flyWatch.pos = nil
+    noclipActive = false
     pcall(function() setCharCollide(true) end)
 end
 
