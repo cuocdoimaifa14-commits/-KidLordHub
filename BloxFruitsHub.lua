@@ -1724,6 +1724,8 @@ local function isBlacklisted(plr)
     return false
 end
 
+-- Blox Fruits stores other players' stats under player.Data (replicated).
+-- Returns level, or nil if Data.Level is not loaded yet (avoid misclassifying).
 local function getPlayerLevel(plr)
     local data = plr:FindFirstChild("Data")
     local lvl = data and data:FindFirstChild("Level")
@@ -1731,10 +1733,7 @@ local function getPlayerLevel(plr)
     local ls = plr:FindFirstChild("leaderstats")
     local l2 = ls and ls:FindFirstChild("Level")
     if l2 then return l2.Value end
-    for _, v in pairs(plr:GetChildren()) do
-        if v:IsA("NumberValue") and v.Name:lower() == "level" then return v.Value end
-    end
-    return 0
+    return nil  -- unknown yet
 end
 
 local lockedOpponent = nil
@@ -1745,7 +1744,9 @@ local function isValidTarget(plr, hrp)
     local phrp = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChild("Humanoid")
     if not (phrp and hum and hum.Health > 0) then return false end
-    if getPlayerLevel(plr) < 2000 then return false end
+    local lvl = getPlayerLevel(plr)
+    if lvl == nil then return false end          -- level not loaded yet, wait
+    if lvl < 2000 then return false end
     if isInSafeZone(char) then return false end
     if isBlacklisted(plr) then return false end
     return true, (phrp.Position - hrp.Position).Magnitude
@@ -2063,7 +2064,7 @@ task.spawn(function()
                                 stopFlight()
                             end
                         else
-                            targetBox.Set({ Content = string.format("%s Lv.%d  [%d studs]", target.Name, getPlayerLevel(target), math.floor(dist or 0)) })
+                            targetBox.Set({ Content = string.format("%s Lv.%s  [%d studs]", target.Name, tostring(getPlayerLevel(target) or "?"), math.floor(dist or 0)) })
                             debugBox.Set({ Content = string.format("speed: %d studs/s  dist: %d", debugState.speed, math.floor(dist or 0)) })
                             followAim(target)
                             if inRange and thum then
