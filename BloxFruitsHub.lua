@@ -2630,64 +2630,81 @@ local function equipTool(tip)
     return nil
 end
 
--- Skill spam (Z/X/C) with per-weapon cooldowns
+-- Per-weapon skill cooldowns (Z/X/C)
 local skillLast = {}
-local function useSkills(prefix)
-    local now = os.clock()
+local SKILL_KEYS = { "Z", "X", "C" }
+
+local function skillReady(prefix, key)
     local cd = Settings.BHT_SkillCD or 5
-    for _, key in ipairs({ "Z", "X", "C" }) do
-        local id = prefix .. "_" .. key
-        if now - (skillLast[id] or 0) >= cd then
+    return (os.clock() - (skillLast[prefix .. "_" .. key] or 0)) >= cd
+end
+
+-- true if at least one skill of this weapon is off cooldown
+local function phaseHasSkill(prefix)
+    for _, key in ipairs(SKILL_KEYS) do
+        if skillReady(prefix, key) then return true end
+    end
+    return false
+end
+
+-- fire every off-cooldown skill of this weapon
+local function firePhaseSkills(prefix)
+    for _, key in ipairs(SKILL_KEYS) do
+        if skillReady(prefix, key) then
             Hub.pressKey(key)
-            skillLast[id] = now
-            task.wait(0.04)
+            skillLast[prefix .. "_" .. key] = os.clock()
+            task.wait(0.05)
         end
     end
 end
 
--- Normal attack first; skills only after damage is confirmed on the target.
+-- Combo state machine: stay on one weapon until all its skills are used,
+-- then switch. Never ping-pong.
 local combatState = { target = nil, hpBefore = nil, confirmed = false }
+local comboPhase = "Melee"
+
 local function doCombo(targetHum, targetName)
     if not targetHum then return nil end
     local now = os.clock()
 
-    -- reset tracking when the target changes
     if combatState.target ~= targetName then
         combatState.target = targetName
         combatState.hpBefore = targetHum.Health
         combatState.confirmed = false
+        comboPhase = "Melee"
     end
-    -- did the previous normal attack deal damage?
     if combatState.hpBefore and targetHum.Health < combatState.hpBefore then
         combatState.confirmed = true
     end
 
     local mcd = Settings.BHT_MeleeCD or 0.5
     local scd = Settings.BHT_SwordCD or 0.5
-    local used = nil
 
-    -- normal attacks only (melee first, then sword)
-    if now - meleeLast >= mcd then
-        if equipTool("Melee") then
-            combatState.hpBefore = targetHum.Health
-            Hub.Click()
-            meleeLast = now
-            used = "Melee"
-        end
-    elseif now - swordLast >= scd then
-        if equipTool("Sword") then
-            combatState.hpBefore = targetHum.Health
-            Hub.Click()
-            swordLast = now
-            used = "Sword"
-        end
+    -- equip current phase weapon (fallback to the other if missing)
+    if not equipTool(comboPhase) then
+        comboPhase = (comboPhase == "Melee") and "Sword" or "Melee"
+        if not equipTool(comboPhase) then return nil end
     end
 
-    -- combo skills only once normal hits have landed damage
-    if used and combatState.confirmed and Settings.BHT_Skills then
-        useSkills(used)
+    -- normal attack for the current weapon
+    local lastFor = (comboPhase == "Melee") and meleeLast or swordLast
+    local cdFor = (comboPhase == "Melee") and mcd or scd
+    if now - lastFor >= cdFor then
+        combatState.hpBefore = targetHum.Health
+        Hub.Click()
+        if comboPhase == "Melee" then meleeLast = now else swordLast = now end
     end
-    return used
+
+    -- skills (only after normal hits confirmed damage)
+    if Settings.BHT_Skills and combatState.confirmed then
+        firePhaseSkills(comboPhase)
+        -- switch only when current skills are spent AND the other has one ready
+        if not phaseHasSkill(comboPhase) then
+            local other = (comboPhase == "Melee") and "Sword" or "Melee"
+            if phaseHasSkill(other) then comboPhase = other end
+        end
+    end
+    return comboPhase
 end
 
 local function doHaki()
@@ -2831,7 +2848,14 @@ end
 local function getPlayerLevel(plr)
     local data = plr:FindFirstChild("Data")
     local lvl = data and data:FindFirstChild("Level")
-    return lvl and lvl.Value or 0
+    if lvl then return lvl.Value end
+    local ls = plr:FindFirstChild("leaderstats")
+    local l2 = ls and ls:FindFirstChild("Level")
+    if l2 then return l2.Value end
+    for _, v in pairs(plr:GetChildren()) do
+        if v:IsA("NumberValue") and v.Name:lower() == "level" then return v.Value end
+    end
+    return 0
 end
 
 local lockedOpponent = nil
@@ -2882,19 +2906,25 @@ local function ensureBV()
     return flightBV
 end
 
+local smoothedVel = Vector3.new(0, 0, 0)
 local function flyTo(goalPos, speedMult)
     local hrp = Hub.getHRP()
     if not hrp then return end
-    local delta = goalPos - hrp.Position
-    local dist = delta.Magnitude
     local bv = ensureBV()
     if not bv then return end
-    if dist > 3 then
-        local speed = math.clamp(dist * 3, 60, 400) * (speedMult or Settings.BHT_FlySpeed or 1)
-        bv.Velocity = delta.Unit * speed
+    local delta = goalPos - hrp.Position
+    local dist = delta.Magnitude
+    local maxSpeed = 120 * (speedMult or Settings.BHT_FlySpeed or 1)
+    local desired
+    if dist > 4 then
+        -- slower when close (no overshoot/jitter), capped when far
+        desired = delta.Unit * math.clamp(dist * 2, 25, maxSpeed)
     else
-        bv.Velocity = Vector3.new(0, 0, 0)
+        desired = Vector3.new(0, 0, 0)
     end
+    smoothedVel = smoothedVel:Lerp(desired, 0.2)  -- smooth to stop rubber-banding
+    if smoothedVel.Magnitude < 1 then smoothedVel = Vector3.new(0, 0, 0) end
+    bv.Velocity = smoothedVel
 end
 
 -- NoClip (pass through all obstacles)
@@ -2912,7 +2942,8 @@ local function followAim(target)
     local thrp = tchar and tchar:FindFirstChild("HumanoidRootPart")
     if not (hrp and thrp) then return end
 
-    local behind = thrp.Position - thrp.CFrame.LookVector * 4
+    -- stay at a standoff distance, never overlap the enemy
+    local behind = thrp.Position - thrp.CFrame.LookVector * 6
     flyTo(behind + Vector3.new(0, 3, 0))
 
     local cam = Workspace.CurrentCamera
@@ -2923,6 +2954,7 @@ local function followAim(target)
 end
 
 local function stopFlight()
+    smoothedVel = Vector3.new(0, 0, 0)
     if flightBV then
         pcall(function() flightBV:Destroy() end)
         flightBV = nil
@@ -2971,6 +3003,7 @@ UI:addToggle(tab, "NoClip (fly through walls)", false, function(v) Settings.BHT_
 UI:addToggle(tab, "Auto Heal (fly up when low HP)", false, function(v) Settings.BHT_AutoHeal = v end)
 UI:addSlider(tab, "Flee below HP", 100, 20000, 2000, function(v) Settings.BHT_FleeHP = v end)
 UI:addSlider(tab, "Re-engage above HP", 100, 20000, 7000, function(v) Settings.BHT_EngageHP = v end)
+UI:addSlider(tab, "Fly speed", 0.5, 3, 1, function(v) Settings.BHT_FlySpeed = v end)
 
 -- damage tracking: switch target if no damage dealt within 5s
 local engage = { target = nil, lastHp = nil, lastDmg = 0 }
@@ -3000,8 +3033,10 @@ task.spawn(function()
                 local hum = char and char:FindFirstChildOfClass("Humanoid")
                 local hp = hum and hum.Health or 0
 
-                -- NoClip
-                if Settings.BHT_NoClip then setNoClip(true) end
+                -- NoClip only while actually flying (avoid falling through map when idle)
+                if Settings.BHT_NoClip then
+                    if flightBV then setNoClip(true) else setNoClip(false) end
+                end
 
                 -- Heal / flee state machine
                 if Settings.BHT_AutoHeal and hum then
@@ -3037,7 +3072,7 @@ task.spawn(function()
                             targetBox.Set({ Content = target.Name .. " - no damage 5s, skipped" })
                             stopFlight()
                         else
-                            targetBox.Set({ Content = string.format("%s  [%d studs]", target.Name, math.floor(dist or 0)) })
+                            targetBox.Set({ Content = string.format("%s Lv.%d  [%d studs]", target.Name, getPlayerLevel(target), math.floor(dist or 0)) })
                             followAim(target)
                             if inRange and thum then
                                 doCombo(thum, target.Name)
