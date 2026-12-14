@@ -2536,37 +2536,50 @@ local function applyFPSBoost()
     local Lighting = game:GetService("Lighting")
     pcall(function()
         Lighting.GlobalShadows = false
-        Lighting.Brightness = 2
+        Lighting.Brightness = 3
         Lighting.ClockTime = 12
         Lighting.FogEnd = 1e6
         Lighting.FogStart = 0
-        Lighting.FogColor = Color3.fromRGB(128, 128, 128)
-        Lighting.Ambient = Color3.fromRGB(128, 128, 128)
-        Lighting.OutdoorAmbient = Color3.fromRGB(128, 128, 128)
+        Lighting.FogColor = Color3.fromRGB(160, 160, 160)
+        Lighting.Ambient = Color3.fromRGB(200, 200, 200)
+        Lighting.OutdoorAmbient = Color3.fromRGB(200, 200, 200)
         Lighting.EnvironmentDiffuseScale = 0
         Lighting.EnvironmentSpecularScale = 0
         Lighting.ExposureCompensation = 0
+        Lighting.ShadowSoftness = 0
     end)
+    -- wipe every sky/atmosphere/effect
     for _, v in pairs(Lighting:GetChildren()) do
-        if v:IsA("PostEffect") or v:IsA("Atmosphere") or v:IsA("Sky") or v:IsA("Clouds") then
+        if v:IsA("PostEffect") or v:IsA("Atmosphere") or v:IsA("Sky") or v:IsA("Clouds") or v:IsA("BloomEffect") then
             pcall(function() v:Destroy() end)
         end
     end
     local toDelete = {}
+    local toFlat = {}
     for _, v in pairs(Workspace:GetDescendants()) do
         if v:IsA("ParticleEmitter") or v:IsA("Smoke") or v:IsA("Fire") or v:IsA("Sparkles")
-            or v:IsA("Trail") or v:IsA("Beam") then
+            or v:IsA("Trail") or v:IsA("Beam") or v:IsA("Explosion") or v:IsA("Highlight") then
             pcall(function() v.Enabled = false end)
         elseif v:IsA("PointLight") or v:IsA("SpotLight") or v:IsA("SurfaceLight") then
             pcall(function() v:Destroy() end)
-        elseif v:IsA("Decal") or v:IsA("Texture") then
+        elseif v:IsA("Decal") or v:IsA("Texture") or v:IsA("SurfaceAppearance") then
             pcall(function() v:Destroy() end)
+        elseif v:IsA("SpecialMesh") or v:IsA("MeshPart") then
+            if v:IsA("SpecialMesh") then pcall(function() v:Destroy() end) end
         elseif v:IsA("BasePart") then
-            local decorative = v.Name:match("Grass|Leaf|Plant|Bush|Pebble|Grain|Petal|Pollen|Dust|Flower|Weed|Vine|Rock")
-            if decorative and not v:FindFirstChildOfClass("Humanoid") and not v:FindFirstChildWhichIsA("Humanoid") then
-                table.insert(toDelete, v)
+            local hum = v:FindFirstChildOfClass("Humanoid") or v.Parent and v.Parent:FindFirstChildOfClass("Humanoid")
+            if not hum then
+                -- flatten everything to flat gray "minecraft" look
+                table.insert(toFlat, v)
             end
         end
+    end
+    for _, v in ipairs(toFlat) do
+        pcall(function()
+            v.Material = Enum.Material.SmoothPlastic
+            v.Reflectance = 0
+            if v:IsA("MeshPart") then v.TextureID = "" end
+        end)
     end
     for _, v in ipairs(toDelete) do
         pcall(function() v:Destroy() end)
@@ -2578,6 +2591,7 @@ local function applyFPSBoost()
             Terrain.WaterWaveSpeed = 0
             Terrain.WaterReflectance = 0
             Terrain.WaterTransparency = 1
+            Terrain.Decoration = false
         end
     end)
 end
@@ -2673,9 +2687,12 @@ local function doCombo(targetHum, targetName)
         combatState.confirmed = false
         comboPhase = "Melee"
     end
+    -- any drop since the last sample means we landed damage
     if combatState.hpBefore and targetHum.Health < combatState.hpBefore then
         combatState.confirmed = true
     end
+    -- always re-sample AFTER checking, so the next tick can detect the drop
+    combatState.hpBefore = targetHum.Health
 
     local mcd = Settings.BHT_MeleeCD or 0.5
     local scd = Settings.BHT_SwordCD or 0.5
@@ -2690,7 +2707,6 @@ local function doCombo(targetHum, targetName)
     local lastFor = (comboPhase == "Melee") and meleeLast or swordLast
     local cdFor = (comboPhase == "Melee") and mcd or scd
     if now - lastFor >= cdFor then
-        combatState.hpBefore = targetHum.Health
         Hub.Click()
         if comboPhase == "Melee" then meleeLast = now else swordLast = now end
     end
@@ -2901,8 +2917,8 @@ local function ensureBV()
     if not flightBV or not flightBV.Parent then
         flightBV = Instance.new("BodyVelocity")
         flightBV.Name = "KHFlight"
-        flightBV.MaxForce = Vector3.new(1e5, 1e5, 1e5)
-        flightBV.P = 5000
+        flightBV.MaxForce = Vector3.new(1e6, 1e6, 1e6)
+        flightBV.P = 20000
         flightBV.Parent = hrp
     end
     return flightBV
@@ -2916,15 +2932,18 @@ local function flyTo(goalPos, speedMult)
     if not bv then return end
     local delta = goalPos - hrp.Position
     local dist = delta.Magnitude
-    local maxSpeed = 120 * (speedMult or Settings.BHT_FlySpeed or 1)
+    local maxSpeed = 400 * (speedMult or Settings.BHT_FlySpeed or 1)
     local desired
-    if dist > 4 then
-        -- slower when close (no overshoot/jitter), capped when far
-        desired = delta.Unit * math.clamp(dist * 2, 25, maxSpeed)
+    if dist > 6 then
+        -- fast when far, taper when close to avoid overshoot
+        local speed = math.clamp(dist * 6, 120, maxSpeed)
+        desired = delta.Unit * speed
+    elseif dist > 2 then
+        desired = delta.Unit * math.clamp(dist * 20, 20, 160)
     else
         desired = Vector3.new(0, 0, 0)
     end
-    smoothedVel = smoothedVel:Lerp(desired, 0.2)  -- smooth to stop rubber-banding
+    smoothedVel = smoothedVel:Lerp(desired, 0.35)  -- smooth but responsive
     if smoothedVel.Magnitude < 1 then smoothedVel = Vector3.new(0, 0, 0) end
     bv.Velocity = smoothedVel
     -- anti-fling: kill spin so physics can't throw the character
@@ -2951,9 +2970,8 @@ local function followAim(target)
     local thrp = tchar and tchar:FindFirstChild("HumanoidRootPart")
     if not (hrp and thrp) then return end
 
-    -- stay at a standoff distance, never overlap the enemy
-    local behind = thrp.Position - thrp.CFrame.LookVector * 6
-    flyTo(behind + Vector3.new(0, 3, 0))
+    -- hug the enemy (small fixed offset), independent of their facing
+    flyTo(thrp.Position + Vector3.new(0, 3, 0))
 
     local cam = Workspace.CurrentCamera
     if cam then
