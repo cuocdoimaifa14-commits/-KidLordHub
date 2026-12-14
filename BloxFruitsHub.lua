@@ -1693,8 +1693,14 @@ end
 -- target blacklist: permanently skip a target that took no damage for 5s
 local targetBlacklist = {}  -- [playerName] = true
 
+-- recently defeated: skip for a while so we move on to another target
+local defeated = {}  -- [playerName] = expireTime
+
 local function isBlacklisted(plr)
-    return targetBlacklist[plr.Name] == true
+    if targetBlacklist[plr.Name] == true then return true end
+    local exp = defeated[plr.Name]
+    if exp and os.clock() < exp then return true end
+    return false
 end
 
 local function getPlayerLevel(plr)
@@ -1976,12 +1982,27 @@ task.spawn(function()
                     debugBox.Set({ Content = string.format("speed: %d studs/s", debugState.speed) })
                 else
                     local target, dist = getOpponent()
+
+                    -- If the target we were fighting is now dead, mark it defeated and switch.
+                    if target then
+                        local thum = target.Character and target.Character:FindFirstChild("Humanoid")
+                        if engage.target == target and (not thum or thum.Health <= 0) then
+                            defeated[target.Name] = os.clock() + 15
+                            lockedOpponent = nil
+                            engage.target = nil
+                            aggro.name = nil
+                            flyGoal = nil
+                            targetBox.Set({ Content = target.Name .. " defeated, switching" })
+                            target, dist = getOpponent()  -- pick the next one right away
+                        end
+                    end
+
                     if target then
                         local tchar = target.Character
                         local thum = tchar and tchar:FindFirstChild("Humanoid")
                         local inRange = dist and dist < 12
                         if not inRange then
-                            -- still chasing: don't count toward the 5s no-damage timeout
+                            -- still chasing: don't count toward the no-damage timeout
                             engage.lastDmg = os.clock()
                         end
                         if thum and inRange and checkDamageTimeout(target, thum) then
@@ -2003,6 +2024,7 @@ task.spawn(function()
                             debugBox.Set({ Content = string.format("speed: %d studs/s  dist: %d", debugState.speed, math.floor(dist or 0)) })
                             followAim(target)
                             if inRange and thum then
+                                engage.target = target  -- remember who we are fighting
                                 doCombo(thum, target.Name)
                                 doHaki()
                             end
