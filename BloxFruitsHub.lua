@@ -1314,6 +1314,8 @@ local Workspace = Hub.Services.Workspace
 local Players = Hub.Services.Players
 local RunService = Hub.Services.RunService
 
+local nearestPlayerToMe  -- forward declaration (assigned later)
+
 local tab = UI:addTab("Bounty")
 
 -- ===================================================================
@@ -1579,16 +1581,30 @@ task.spawn(function()
     while task.wait() do
         if Settings.BHT_Combat then
             pcall(function()
-                local enemy = Hub.nearestEnemy(nil)
-                local hum = enemy and enemy:FindFirstChildOfClass("Humanoid")
-                local ehrp = enemy and enemy:FindFirstChild("HumanoidRootPart")
+                -- prefer an enemy PLAYER, fall back to an NPC only if none
+                local plr = lockedOpponent or nearestPlayerToMe()
+                local targetModel, targetName, hum, ehrp
+                if plr and plr.Character then
+                    targetModel = plr.Character
+                    targetName = plr.Name
+                    hum = targetModel:FindFirstChildOfClass("Humanoid")
+                    ehrp = targetModel:FindFirstChild("HumanoidRootPart")
+                end
+                if not (hum and ehrp) then
+                    local npc = Hub.nearestEnemy(nil)
+                    if npc then
+                        targetModel = npc
+                        targetName = npc.Name
+                        hum = npc:FindFirstChildOfClass("Humanoid")
+                        ehrp = npc:FindFirstChild("HumanoidRootPart")
+                    end
+                end
                 if hum and ehrp then
-                    -- move onto the enemy before attacking
                     local hrp = Hub.getHRP()
                     if hrp and (ehrp.Position - hrp.Position).Magnitude > 10 then
                         hrp.CFrame = ehrp.CFrame * CFrame.new(0, 6, 0)
                     end
-                    doCombo(hum, enemy.Name)
+                    doCombo(hum, targetName)
                 end
                 doHaki()
             end)
@@ -1829,6 +1845,12 @@ local function followAim(target)
     end
     flyGoal = thrp.Position + Vector3.new(0, 2, 0)
 
+    -- face the target: rotate the CHARACTER (so attacks aim at them), not just the camera
+    local hrp = Hub.getHRP()
+    if hrp then
+        hrp.CFrame = CFrame.new(hrp.Position, thrp.Position)
+    end
+
     local cam = Workspace.CurrentCamera
     if cam then
         local camGoal = CFrame.lookAt(cam.CFrame.Position, thrp.Position)
@@ -1910,7 +1932,7 @@ local engage = { target = nil, lastHp = nil, lastDmg = 0 }
 local aggro = { name = nil, expire = 0 }
 local lastSelfHP = nil
 
-local function nearestPlayerToMe()
+nearestPlayerToMe = function()
     local hrp = Hub.getHRP()
     if not hrp then return nil end
     local best, bestDist = nil, math.huge
