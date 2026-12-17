@@ -1315,6 +1315,9 @@ local Players = Hub.Services.Players
 local RunService = Hub.Services.RunService
 
 local nearestPlayerToMe  -- forward declaration (assigned later)
+local getOpponent        -- forward declaration (assigned later, used by combat loop)
+local lockedOpponent     -- forward declaration (assigned later)
+local isValidTarget      -- forward declaration (assigned later, used by combat loop)
 local sharedState = { healing = false, flyGoal = nil }  -- shared with the flight loop
 
 -- Forward declarations (assigned later). Must exist before getOpponent uses them.
@@ -1598,14 +1601,29 @@ task.spawn(function()
         -- don't fight over doCombo with the PvP loop
         if Settings.BHT_Combat and not Settings.BHT_AutoPvP then
             pcall(function()
-                -- prefer an enemy PLAYER, fall back to an NPC only if none
-                local plr = lockedOpponent or nearestPlayerToMe()
+                -- prefer an enemy PLAYER, fall back to an NPC only if none.
+                -- Only players go through isValidTarget (level >= 2000, outside safe zone).
+                local plr
+                if Settings.BHT_ApplyFiltersToCombat then
+                    plr = (getOpponent())
+                else
+                    plr = lockedOpponent or nearestPlayerToMe()
+                end
                 local targetModel, targetName, hum, ehrp
                 if plr and plr.Character then
-                    targetModel = plr.Character
-                    targetName = plr.Name
-                    hum = targetModel:FindFirstChildOfClass("Humanoid")
-                    ehrp = targetModel:FindFirstChild("HumanoidRootPart")
+                    local candidateHum = plr.Character:FindFirstChildOfClass("Humanoid")
+                    local candidateHrp = plr.Character:FindFirstChild("HumanoidRootPart")
+                    local hrp0 = Hub.getHRP()
+                    local okTarget = (candidateHum and candidateHrp and candidateHum.Health > 0)
+                    if okTarget and hrp0 and Settings.BHT_ApplyFiltersToCombat then
+                        okTarget = isValidTarget(plr, hrp0)
+                    end
+                    if okTarget then
+                        targetModel = plr.Character
+                        targetName = plr.Name
+                        hum = candidateHum
+                        ehrp = candidateHrp
+                    end
                 end
                 if not (hum and ehrp) then
                     local npc = Hub.nearestEnemy(nil)
@@ -1703,50 +1721,69 @@ local function getBounty()
     return nil
 end
 
--- Safe zone: matches the game's own rule (WorldOrigin.SafeZones part within 400
--- studs) but WITHOUT the HP>=90% condition, so damaged players are still excluded.
+-- Safe zone: game marks each player with an `InSafeZone` attribute (replicated to
+-- every client). That is the authoritative signal. Fall back to geometric check
+-- against _WorldOrigin.SafeZones (note the leading underscore) when the attribute
+-- is missing or not yet replicated.
 local SAFE_RADIUS = 400
-local safeParts, safeCacheT = {}, 0
+local safeParts, safeCacheT, safeScannedOnce = {}, 0, false
 
 local function gatherSafeParts()
     local now = os.clock()
-    if now - safeCacheT < 3 and #safeParts > 0 then return safeParts end
+    if safeScannedOnce and (now - safeCacheT) < 10 then return safeParts end
     safeCacheT = now
+    safeScannedOnce = true
     safeParts = {}
-    local worldOrigin = Workspace:FindFirstChild("WorldOrigin")
+    local worldOrigin = Workspace:FindFirstChild("_WorldOrigin")
+        or Workspace:FindFirstChild("WorldOrigin")
     local safeZones = worldOrigin and worldOrigin:FindFirstChild("SafeZones")
     if safeZones then
-        for _, child in pairs(safeZones:GetDescendants()) do
+        for _, child in pairs(safeZones:GetChildren()) do
             if child:IsA("BasePart") then table.insert(safeParts, child) end
         end
     end
     Hub._safeZoneCount = #safeParts
-    -- fallback: parts named like a safe zone anywhere in the map
-    if #safeParts == 0 then
-        for _, d in pairs(Workspace:GetDescendants()) do
-            if d:IsA("BasePart") and d.Name:lower():find("safezone", 1, true) then
-                table.insert(safeParts, d)
-            end
+    return safeParts
+end
+
+local function distToNearestSafeZone(pos)
+    local nearest = math.huge
+    for _, part in ipairs(gatherSafeParts()) do
+        if part.Parent then
+            local d = (part.Position - pos).Magnitude
+            if d < nearest then nearest = d end
         end
     end
-    return safeParts
+    return nearest
+end
+
+-- Returns (inSafeZone, source) where source is "attr" | "dist" | "none"
+local function playerSafeInfo(plr)
+    if not plr then return false, "none" end
+    local attr = plr:GetAttribute("InSafeZone")
+    if attr ~= nil then
+        return attr == true, "attr"
+    end
+    local char = plr.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return false, "none" end
+    return distToNearestSafeZone(hrp.Position) <= SAFE_RADIUS, "dist"
 end
 
 local function isInSafeZone(character)
     if not character then return false end
+    local plr = Players:GetPlayerFromCharacter(character)
+    if plr then
+        local safe = playerSafeInfo(plr)
+        return safe
+    end
     local hrp = character:FindFirstChild("HumanoidRootPart")
     if not hrp then return false end
-    local pos = hrp.Position
-    for _, part in ipairs(gatherSafeParts()) do
-        if part.Parent and (part.Position - pos).Magnitude <= SAFE_RADIUS then
-            return true
-        end
-    end
-    return false
+    return distToNearestSafeZone(hrp.Position) <= SAFE_RADIUS
 end
 
 local function mySafeZone()
-    return isInSafeZone(Hub.getCharacter())
+    return playerSafeInfo(Hub.Player)
 end
 
 -- target blacklist: permanently skip a target that took no damage for 5s
@@ -1764,19 +1801,38 @@ local function isBlacklisted(plr)
     return false
 end
 
--- Blox Fruits stores other players' stats under player.Data (replicated).
--- Returns level, or nil if Data.Level is not loaded yet (avoid misclassifying).
+-- Blox Fruits replicates other players' stats under player.Data (Level is an
+-- IntValue). Data may arrive a moment after the character spawns, so cache the
+-- last known level per player instead of returning nil forever.
+local levelCache = {}      -- [playerName] = number
+local levelCacheT = {}     -- [playerName] = os.clock() of last successful read
+local LEVEL_CACHE_TTL = 30
+
 local function getPlayerLevel(plr)
+    if not plr then return nil end
     local data = plr:FindFirstChild("Data")
     local lvl = data and data:FindFirstChild("Level")
-    if lvl then return lvl.Value end
+    if lvl then
+        levelCache[plr.Name] = lvl.Value
+        levelCacheT[plr.Name] = os.clock()
+        return lvl.Value
+    end
     local ls = plr:FindFirstChild("leaderstats")
     local l2 = ls and ls:FindFirstChild("Level")
-    if l2 then return l2.Value end
-    return nil  -- unknown yet
+    if l2 then
+        levelCache[plr.Name] = l2.Value
+        levelCacheT[plr.Name] = os.clock()
+        return l2.Value
+    end
+    -- fallback to last cached value within TTL
+    local cached = levelCache[plr.Name]
+    if cached and (os.clock() - (levelCacheT[plr.Name] or 0)) < LEVEL_CACHE_TTL then
+        return cached
+    end
+    return nil  -- never seen yet
 end
 
-local lockedOpponent = nil
+lockedOpponent = nil
 
 -- read a player's bounty (leaderstats["Bounty/Honor"])
 local function getPlayerBounty(plr)
@@ -1785,7 +1841,7 @@ local function getPlayerBounty(plr)
     return b and b.Value or 0
 end
 
-local function isValidTarget(plr, hrp)
+isValidTarget = function(plr, hrp)
     if not plr or plr == Hub.Player then return false end
     local char = plr.Character
     local phrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -1812,7 +1868,7 @@ end
 
 -- nearest opponent OUTSIDE safe zone, level >= 2000, not blacklisted.
 -- Keeps the current target locked until it dies / becomes invalid.
-local function getOpponent()
+getOpponent = function()
     local hrp = Hub.getHRP()
     if not hrp then return nil end
 
@@ -1998,8 +2054,9 @@ local function refreshPvPInfo()
     pcall(function()
         local lvl = Hub.getLevel()
         local lvlOk = lvl >= 2000
-        local safe = mySafeZone()
-        pvpBox.Set({ Content = string.format("Level: %d (%s)   You in SafeZone: %s", lvl, lvlOk and "OK" or "need 2000+", safe and "YES" or "no") })
+        local safe, src = playerSafeInfo(Hub.Player)
+        pvpBox.Set({ Content = string.format("Level: %d (%s)   You in SafeZone: %s [%s]   safeParts: %d",
+            lvl, lvlOk and "OK" or "need 2000+", safe and "YES" or "no", src, #gatherSafeParts()) })
     end)
 end
 refreshPvPInfo()
@@ -2043,8 +2100,13 @@ UI:addSlider(advTab, "Search radius (studs)", 100, 10000, 10000, function(v) Set
 Settings.BHT_MinLevel = Settings.BHT_MinLevel or 2000
 UI:addToggle(tab, "Only target Lv.2000+", true, function(v) Settings.BHT_MinLevel = v and 2000 or nil end)
 UI:addToggle(tab, "Skip friends", true, function(v) Settings.BHT_SkipFriends = v end)
+UI:addToggle(tab, "Apply level/safezone filters to Combat Training", true, function(v)
+    Settings.BHT_ApplyFiltersToCombat = v
+end)
 UI:addSlider(advTab, "Min bounty", 0, 5000000, 0, function(v) Settings.BHT_MinBounty = v end)
 UI:addToggle(tab, "Auto Rejoin on death", false, function(v) Settings.BHT_AutoRejoin = v end)
+UI:addToggle(tab, "Auto server hop when no target", false, function(v) Settings.BHT_AutoHop = v end)
+UI:addSlider(advTab, "Hop after no target (s)", 5, 120, 15, function(v) Settings.BHT_HopAfter = v end)
 
 -- engage / aggro / lastSelfHP are forward-declared at the top of the module.
 
@@ -2085,6 +2147,30 @@ local function checkDamageTimeout(plr, hum)
     end
     -- no new damage for N seconds while in range -> switch target
     return (now - dmgWatch.since) >= (Settings.BHT_SwitchTime or 10)
+end
+
+-- Server hop helpers (used when no target is available)
+local noTargetSince = os.clock()
+local hopPending = false
+
+local function hopServer()
+    local TeleportService = game:GetService("TeleportService")
+    local ok = false
+    -- try the server browser first (Blox Fruits exposes __ServerBrowser)
+    pcall(function()
+        local browser = getgenv().__ServerBrowser or (Hub.Services.ReplicatedStorage:FindFirstChild("__ServerBrowser", true))
+        if browser and browser.InvokeServer then
+            local n = #game:GetService("Players"):GetPlayers()
+            browser:InvokeServer("teleport", nil, math.clamp(n, 1, 12))
+            ok = true
+        end
+    end)
+    if not ok then
+        pcall(function()
+            TeleportService:Teleport(game.PlaceId, Hub.Player)
+        end)
+    end
+    Hub.Notify("Bounty", "No targets - hopping server...", 4)
 end
 
 -- main PvP loop: follow + aim + combo (+ heal/flee)
@@ -2144,6 +2230,7 @@ task.spawn(function()
                     local target, dist = getOpponent()
 
                     if target then
+                        noTargetSince = os.clock()
                         local tchar = target.Character
                         local thum = tchar and tchar:FindFirstChild("Humanoid")
                         local inRange = dist and dist < 12
@@ -2189,10 +2276,20 @@ task.spawn(function()
                             end
                         end
                     else
-                        targetBox.Set({ Content = "No valid opponent" })
+                        local idle = os.clock() - noTargetSince
+                        targetBox.Set({ Content = string.format("No valid opponent (%ds)", math.floor(idle)) })
                         engage.target = nil
                         flyGoal = nil
                         stopFlight()
+                        -- auto server hop when nobody qualifies for a while
+                        if Settings.BHT_AutoHop and idle >= (Settings.BHT_HopAfter or 15) and not hopPending then
+                            hopPending = true
+                            task.spawn(function()
+                                task.wait(1)
+                                pcall(hopServer)
+                                hopPending = false
+                            end)
+                        end
                     end
                 end
             end)
