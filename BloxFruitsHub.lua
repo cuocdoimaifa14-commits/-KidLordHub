@@ -1318,7 +1318,95 @@ local nearestPlayerToMe  -- forward declaration (assigned later)
 local getOpponent        -- forward declaration (assigned later, used by combat loop)
 local lockedOpponent     -- forward declaration (assigned later)
 local isValidTarget      -- forward declaration (assigned later, used by combat loop)
-local sharedState = { healing = false, flyGoal = nil }  -- shared with the flight loop
+local aimAtTarget        -- forward declaration (assigned later, used by doCombo)
+local setAimPoint        -- forward declaration (assigned later, used by doCombo)
+local installSilentAim   -- forward declaration (assigned later, used by toggles)
+local releaseAim         -- forward declaration (assigned later, used by toggles)
+local sharedState = { healing = false, flyGoal = nil }
+local combatShared = { target = nil, lastRaceAt = 0 }  -- updated each PvP tick, read by aim/haki helpers
+
+-- ===================================================================
+-- GAME API (verified by decompiling Blox Fruits client scripts)
+--   Buso (armament haki): Remotes.CommF_:InvokeServer("Buso")
+--   Ken  (observation haki): Remotes.CommE:FireServer("Ken", enabled)
+--   Race ability (V4 etc.): Remotes.CommE:FireServer("ActivateAbility")
+--   Real keybinds: E = Ken, J = Buso, T = race. The old code pressed T for
+--   Ken, which actually triggers the race ability -> that is why auto-Ken
+--   never worked.
+-- ===================================================================
+local RS = Hub.Services.ReplicatedStorage
+local remotes = RS and RS:FindFirstChild("Remotes")
+local CommF_ = remotes and remotes:FindFirstChild("CommF_")
+local CommE = remotes and remotes:FindFirstChild("CommE")
+
+local function refreshRemotes()
+    if not (CommF_ and CommF_.Parent) then
+        remotes = remotes or (RS and RS:FindFirstChild("Remotes"))
+        CommF_ = remotes and remotes:FindFirstChild("CommF_") or CommF_
+    end
+    if not (CommE and CommE.Parent) then
+        remotes = remotes or (RS and RS:FindFirstChild("Remotes"))
+        CommE = remotes and remotes:FindFirstChild("CommE") or CommE
+    end
+end
+
+local function hasBuso()
+    local char = Hub.getCharacter()
+    return char ~= nil and char:FindFirstChild("HasBuso") ~= nil
+end
+
+local function isKenActive()
+    local ok, g = pcall(function() return require(RS.Global) end)
+    if ok and type(g) == "table" and g.OM then
+        return g.OM.active == true
+    end
+    return false
+end
+
+local lastBusoAt, lastKenAt = 0, 0
+
+local function enableBuso()
+    if hasBuso() then return true end
+    refreshRemotes()
+    if not CommF_ then return false end
+    local ok = pcall(function() return CommF_:InvokeServer("Buso") end)
+    lastBusoAt = os.clock()
+    return ok
+end
+
+local function setKen(on)
+    refreshRemotes()
+    if not CommE then return false end
+    local ok = pcall(function() CommE:FireServer("Ken", on and true or false) end)
+    lastKenAt = os.clock()
+    return ok
+end
+
+local function ensureBusoAndKen()
+    if not Settings.BHT_AutoHaki then return end
+    -- Buso: re-apply when the tag disappears (server removes it after death/buff end)
+    if Settings.BHT_AutoBuso and not hasBuso() and (os.clock() - lastBusoAt) > 1 then
+        enableBuso()
+    end
+    -- Ken: keep it on. Toggle only, so avoid spamming the remote every frame.
+    if Settings.BHT_AutoKen and (os.clock() - lastKenAt) > 3 then
+        if not isKenActive() then setKen(true) end
+    end
+end
+
+local function tryRaceAbility()
+    if not Settings.BHT_AutoRace then return end
+    refreshRemotes()
+    if not CommE then return end
+    -- ActivateAbility toggles the race (V3/V4). Only fire it when the player is
+    -- actually in a V3/V4 race and not already transformed.
+    local char = Hub.getCharacter()
+    if not char then return end
+    if char:FindFirstChild("RaceTransformed") then return end
+    if (os.clock() - (combatShared.lastRaceAt or 0)) < 8 then return end
+    local ok = pcall(function() CommE:FireServer("ActivateAbility") end)
+    if ok then combatShared.lastRaceAt = os.clock() end
+end
 
 -- Forward declarations (assigned later). Must exist before getOpponent uses them.
 local aggro = { name = nil, expire = 0 }
@@ -1479,6 +1567,14 @@ local function doCombo(targetHum, targetName)
     if not targetHum then return nil end
     local now = os.clock()
 
+    -- silent-aim onto the target right before firing each click / skill
+    local tchar = targetHum.Parent
+    local thrp = tchar and tchar:FindFirstChild("HumanoidRootPart")
+    if thrp then
+        pcall(function() aimAtTarget(tchar and Players:FindFirstChild(tchar.Name)) end)
+        pcall(function() setAimPoint(thrp.Position, thrp) end)
+    end
+
     if combatState.target ~= targetName then
         combatState.target = targetName
         combatState.hpBefore = targetHum.Health
@@ -1529,8 +1625,14 @@ end
 local function doHaki()
     local char = Hub.getCharacter()
     if not char then return end
-    if Settings.BHT_AutoBuso and not char:FindFirstChild("HasBuso") then Hub.Invoke("Buso") end
-    if Settings.BHT_AutoKen and not (char:FindFirstChild("HasKen") or char:FindFirstChild("Ken")) then Hub.pressKey("T") end
+    -- Buso (armament) via the real remote, and Ken (observation) via CommE.
+    -- Do NOT press T here: T is the race ability, not Ken (verified by decompile).
+    if Settings.BHT_AutoBuso and not char:FindFirstChild("HasBuso") then
+        enableBuso()
+    end
+    if Settings.BHT_AutoKen then
+        ensureBusoAndKen()
+    end
 end
 
 -- Anti-Stun: neutralise stun effects from enemy skills
@@ -1910,10 +2012,29 @@ end
 
 local noclipActive = false
 
--- Original approach: Lerp the HRP straight toward the goal each frame.
-local function flyTo(goalPos, speedMult)
+-- Speed-capped flight.
+-- The old code lerped the HRP toward a goal 500 studs away, which produced huge
+-- per-frame position deltas. Blox Fruits' server-side anti-cheat then snaps the
+-- character back. We now clamp displacement to a configurable studs/second
+-- budget so movement stays inside the accepted range.
+local flyPos = nil            -- last smoothed position (nil = snap to current)
+local BHT_FLY_STUDS = 120     -- default studs per second
+
+local function getFlyStuds()
+    local v = Settings.BHT_FlySpeed
+    if type(v) == "number" then
+        -- slider is 0.5..3 (multiplier); map to studs/s
+        return math.clamp(v, 0.5, 3) * BHT_FLY_STUDS
+    end
+    return BHT_FLY_STUDS
+end
+
+local function flyTo(goalPos, dt)
     local hrp = Hub.getHRP()
-    if not hrp then return end
+    if not hrp then
+        flyPos = nil
+        return
+    end
     pcall(function() hrp.Anchored = false end)
 
     if not noclipActive then
@@ -1921,15 +2042,117 @@ local function flyTo(goalPos, speedMult)
         noclipActive = true
     end
 
-    -- move toward the goal AND face it (aim), so skills fire in the right direction
-    local dir = goalPos - hrp.Position
-    local goal = (dir.Magnitude > 0.1) and CFrame.lookAt(goalPos, goalPos + dir.Unit) or CFrame.new(goalPos)
-    local factor = math.clamp(0.6 * (speedMult or Settings.BHT_FlySpeed or 1), 0.1, 0.95)
+    dt = math.clamp(dt or 1 / 60, 1 / 240, 1 / 20)
+    local cur = hrp.Position
+    local delta = goalPos - cur
+    local dist = delta.Magnitude
+    if dist < 0.05 then
+        flyPos = cur
+        local look = (flyPos ~= cur) and flyPos or cur
+        pcall(function() hrp.CFrame = CFrame.lookAt(cur, look) end)
+        return
+    end
+
+    local maxStep = getFlyStuds() * dt
+    local step = math.min(dist, maxStep)
+    local newPos = cur + delta.Unit * step
+
+    -- face the goal while moving so skills are oriented at the target
     pcall(function()
-        hrp.CFrame = hrp.CFrame:Lerp(goal, factor)
-        hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
-        hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+        hrp.CFrame = CFrame.lookAt(newPos, goalPos)
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
     end)
+    flyPos = newPos
+end
+
+-- ===================================================================
+-- AUTO AIM (camera-lock, verified in-game)
+--
+-- Tested live: mousemoveabs / VirtualInputManager do NOT move the Roblox
+-- cursor (raw input), and hooking the Mouse metatable __index DEADLOCKS the
+-- client in Volt. The working approach, verified at 1-stud accuracy:
+--   1. set CameraType = Scriptable so Blox Fruits' CameraController stops
+--      overwriting the CFrame every frame,
+--   2. drive the camera at the target from RenderStepped,
+--   3. MouseBehavior = LockCenter so the centre ray (== mouse.Hit) hits it.
+-- ===================================================================
+local aimState = {
+    target = nil,       -- Player
+    camPush = nil,      -- RBXScriptConnection (RenderStepped writer)
+    savedType = nil,    -- camera type to restore on disable
+    active = false,
+}
+
+-- Compat shims: the rest of the module and the UI toggles call these.
+setAimPoint = function(pos, part)
+    aimState.aimPos = pos
+end
+
+installSilentAim = function()
+    -- no-op trigger only; the real camera lock is engaged by aimAtTarget
+    -- when a live target exists, and torn down by releaseAim.
+end
+
+local function stopAimPush()
+    if aimState.camPush then
+        pcall(function() aimState.camPush:Disconnect() end)
+        aimState.camPush = nil
+    end
+end
+
+aimAtTarget = function(target)
+    local tchar = target and target.Character
+    local thrp = tchar and tchar:FindFirstChild("HumanoidRootPart")
+    if not thrp then
+        setAimPoint(nil, nil)
+        return
+    end
+    setAimPoint(thrp.Position, thrp)
+    aimState.target = target
+
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+
+    if not aimState.active then
+        aimState.active = true
+        aimState.savedType = cam.CameraType
+        -- park the camera a little above the player and keep it there
+        pcall(function() cam.CameraType = Enum.CameraType.Scriptable end)
+        stopAimPush()
+        aimState.camPush = RunService.RenderStepped:Connect(function()
+            local t = aimState.target
+            local h = t and t.Character and t.Character:FindFirstChild("HumanoidRootPart")
+            if not h then return end
+            local myHrp = Hub.getHRP()
+            if not myHrp then return end
+            -- sit slightly behind/above ourselves looking at the target
+            local base = myHrp.Position + Vector3.new(0, 6, 0)
+            pcall(function()
+                cam.CFrame = CFrame.lookAt(base, h.Position)
+            end)
+        end)
+    end
+
+    local UIS = game:GetService("UserInputService")
+    if UIS.MouseBehavior ~= Enum.MouseBehavior.LockCenter then
+        pcall(function() UIS.MouseBehavior = Enum.MouseBehavior.LockCenter end)
+    end
+end
+
+releaseAim = function()
+    aimState.active = false
+    aimState.target = nil
+    stopAimPush()
+    local cam = workspace.CurrentCamera
+    if cam then
+        pcall(function()
+            cam.CameraType = aimState.savedType or Enum.CameraType.Custom
+        end)
+    end
+    local UIS = game:GetService("UserInputService")
+    pcall(function() UIS.MouseBehavior = Enum.MouseBehavior.Default end)
+    setAimPoint(nil, nil)
 end
 
 -- Debug readout (updated by the flight loop, throttled)
@@ -1959,29 +2182,76 @@ end)
 -- Invisibility ("tàn hình"): hide local character visuals + effects.
 -- NOTE: fully preventing OTHER players from seeing you is server-side and not
 -- possible from a client script; this hides your own view and removes effects.
+-- Invisibility ("tàn hình").
+-- The old version wrote to Accessory.Enabled (which does not exist) and the
+-- nametag block was dead code. Rewritten to:
+--   * hide every BasePart locally (LocalTransparencyModifier is client-only)
+--   * remove decals/textures/trails/particles/beams
+--   * hide nametags + BillboardGuis
+--   * restore the ORIGINAL transparency values on disable (we cache once)
+-- NOTE: this only affects your own client. Other players still see you because
+-- the server owns their view of your character.
+local invisCache = nil
+
+local function buildInvisCache(char)
+    local cache = { parts = {}, decals = {}, effects = {}, guis = {} }
+    for _, v in pairs(char:GetDescendants()) do
+        if v:IsA("BasePart") then
+            cache.parts[v] = v.Transparency
+        elseif v:IsA("Decal") or v:IsA("Texture") then
+            cache.decals[v] = v.Transparency
+        elseif v:IsA("Trail") or v:IsA("ParticleEmitter") or v:IsA("Beam")
+            or v:IsA("Fire") or v:IsA("Smoke") or v:IsA("Sparkles") then
+            cache.effects[v] = v.Enabled
+        elseif v:IsA("BillboardGui") then
+            cache.guis[v] = v.Enabled
+        end
+    end
+    return cache
+end
+
 local function setInvisible(on)
     local char = Hub.getCharacter()
     if not char then return end
-    for _, v in pairs(char:GetDescendants()) do
-        if v:IsA("BasePart") then
-            pcall(function()
-                v.LocalTransparencyModifier = on and 1 or 0
-                v.Transparency = on and 1 or (v:GetAttribute("origTransparency") or 0)
-                if not on then v.Transparency = 0 end
-            end)
-        elseif v:IsA("Decal") or v:IsA("Texture") then
-            pcall(function() v.Transparency = on and 1 or 0 end)
-        elseif v:IsA("Trail") or v:IsA("ParticleEmitter") or v:IsA("Beam") or v:IsA("Fire") or v:IsA("Smoke") then
-            pcall(function() v.Enabled = not on end)
-        elseif v:IsA("BillboardGui") or v:IsA("Accessory") then
-            pcall(function() v.Enabled = not on end)
+    if on then
+        if not invisCache then invisCache = buildInvisCache(char) end
+        for part in pairs(invisCache.parts) do
+            if part.Parent then
+                pcall(function()
+                    part.LocalTransparencyModifier = 1
+                    part.Transparency = 1
+                end)
+            end
         end
-    end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if hum then
-        pcall(function()
-            local nameTag = hum:FindFirstChild("Health") or char:FindFirstChild("Humanoid") and char.Humanoid:FindFirstChild("Health")
-        end)
+        for decal in pairs(invisCache.decals) do
+            if decal.Parent then pcall(function() decal.Transparency = 1 end) end
+        end
+        for eff in pairs(invisCache.effects) do
+            if eff.Parent then pcall(function() eff.Enabled = false end) end
+        end
+        for gui in pairs(invisCache.guis) do
+            if gui.Parent then pcall(function() gui.Enabled = false end) end
+        end
+    else
+        if not invisCache then return end
+        for part, orig in pairs(invisCache.parts) do
+            if part.Parent then
+                pcall(function()
+                    part.LocalTransparencyModifier = 0
+                    part.Transparency = orig
+                end)
+            end
+        end
+        for decal, orig in pairs(invisCache.decals) do
+            if decal.Parent then pcall(function() decal.Transparency = orig end) end
+        end
+        for eff, orig in pairs(invisCache.effects) do
+            if eff.Parent then pcall(function() eff.Enabled = orig end) end
+        end
+        for gui, orig in pairs(invisCache.guis) do
+            if gui.Parent then pcall(function() gui.Enabled = orig end) end
+        end
+        invisCache = nil
     end
 end
 
@@ -2008,34 +2278,41 @@ local function followAim(target)
         flyGoal = nil
         return
     end
-    flyGoal = thrp.Position + Vector3.new(0, 2, 0)
-
-    -- NOTE: character facing is handled by the flight loop (flyTo), not here,
-    -- to avoid two writers fighting over HumanoidRootPart.CFrame.
-
-    local cam = Workspace.CurrentCamera
-    if cam then
-        local camGoal = CFrame.lookAt(cam.CFrame.Position, thrp.Position)
-        cam.CFrame = cam.CFrame:Lerp(camGoal, 0.25)
-    end
+    -- hover a bit above the target so the body does not clip into it
+    flyGoal = thrp.Position + Vector3.new(0, 4, 0)
+    pcall(function() aimAtTarget(target) end)
 end
 
 -- Dedicated flight loop: runs every frame, independent of slow combat waits
 task.spawn(function()
+    local lastT = os.clock()
     RunService.RenderStepped:Connect(function()
+        local now = os.clock()
+        local dt = now - lastT
+        lastT = now
         if Settings.BHT_AutoPvP then
-            if not sharedState.healing then
-                -- acquire a target here too, so flight never stalls on a stale/nil lock
-                local tgt = lockedOpponent
-                if not (tgt and tgt.Parent and tgt.Character and tgt.Character:FindFirstChild("HumanoidRootPart")) then
-                    tgt = getOpponent()
+            local char = Hub.getCharacter()
+            local hrp = Hub.getHRP()
+            if hrp then
+                if not sharedState.healing then
+                    -- acquire a target here too, so flight never stalls on a stale/nil lock
+                    local tgt = lockedOpponent
+                    if not (tgt and tgt.Parent and tgt.Character and tgt.Character:FindFirstChild("HumanoidRootPart")) then
+                        tgt = getOpponent()
+                    end
+                    local thrp = tgt and tgt.Character and tgt.Character:FindFirstChild("HumanoidRootPart")
+                    if thrp then
+                        combatShared.target = tgt
+                        flyGoal = thrp.Position + Vector3.new(0, 4, 0)
+                        pcall(function() aimAtTarget(tgt) end)
+                    end
+                else
+                    -- heal mode: rise to a safe altitude relative to current position,
+                    -- with capped speed so the server does not snap us back
+                    flyGoal = sharedState.flyGoal
                 end
-                local thrp = tgt and tgt.Character and tgt.Character:FindFirstChild("HumanoidRootPart")
-                if thrp then flyGoal = thrp.Position + Vector3.new(0, 2, 0) end
-            else
-                flyGoal = sharedState.flyGoal  -- fly up to escape
+                if flyGoal then pcall(function() flyTo(flyGoal, dt) end) end
             end
-            if flyGoal then pcall(function() flyTo(flyGoal) end) end
         end
         pcall(updateDebug)
     end)
@@ -2060,6 +2337,70 @@ local function refreshPvPInfo()
     end)
 end
 refreshPvPInfo()
+
+-- ===================================================================
+-- 3.5 ONE-CLICK PVP (master switch)
+-- Enables aim + combo + Buso + Ken + race ability + noclip + auto-heal
+-- together, and immediately turns the real Haki on.
+-- ===================================================================
+local function forceKenOn()
+    refreshRemotes()
+    if not CommE then return false end
+    if not isKenActive() then
+        local ok = pcall(function() CommE:FireServer("Ken", true) end)
+        lastKenAt = os.clock()
+        return ok
+    end
+    return true
+end
+
+local function masterPvP(on)
+    Settings.BHT_AutoPvP       = on
+    Settings.BHT_AutoHaki      = on
+    Settings.BHT_AutoBuso      = on
+    Settings.BHT_AutoKen       = on
+    Settings.BHT_AutoRace      = on
+    Settings.BHT_AutoHeal      = on
+    Settings.BHT_NoClip        = on
+    Settings.BHT_ApplyFiltersToCombat = true
+    Settings.BHT_MinLevel      = Settings.BHT_MinLevel or 2000
+
+    if on then
+        installSilentAim()
+        if not hasBuso() then enableBuso() end
+        forceKenOn()
+        task.spawn(function()
+            task.wait(0.4)
+            if Settings.BHT_AutoRace then pcall(tryRaceAbility) end
+        end)
+
+        local lvl = Hub.getLevel()
+        local safe, src = playerSafeInfo(Hub.Player)
+        if lvl < 2000 then
+            Hub.Notify("PvP", "Level " .. lvl .. " < 2000 - targets need 2000+ anyway.", 5)
+        end
+        if safe then
+            Hub.Notify("PvP", "You are in a Safe Zone [" .. src .. "] - move out to deal damage.", 5)
+        end
+
+        pvpSession.active = true
+        pvpSession.start = os.clock()
+        pvpSession.deaths = 0
+        pvpSession.kills = 0
+        pvpSession.bounty0 = getBounty()
+        pvpSession.lastDead = false
+        Hub.Notify("PvP", "ONE-CLICK PvP ON: aim + skills + Buso + Ken + race + heal.", 5)
+    else
+        pvpSession.active = false
+        pcall(releaseAim)
+        pcall(function() setCharCollide(true) end)
+        pcall(function() setKen(false) end)
+        Hub.Notify("PvP", "ONE-CLICK PvP OFF.", 3)
+    end
+end
+
+UI:addToggle(tab, ">>> ONE-CLICK PVP (aim + skills + haki + heal) <<<", false, masterPvP)
+UI:addParagraph(tab, "One-Click info", "Turns on: auto-aim, melee+sword combo, Buso, Ken, race ability, noclip, auto-heal & flee.")
 
 UI:addToggle(tab, "Auto PvP (follow + aim + combo)", false, function(v)
     if v then
@@ -2092,6 +2433,14 @@ UI:addLabel(tab, "SURVIVAL")
 UI:addToggle(tab, "NoClip (fly through walls)", false, function(v) Settings.BHT_NoClip = v end)
 UI:addToggle(tab, "Invisible (tàn hình)", false, function(v) Settings.BHT_Invisible = v end)
 UI:addToggle(tab, "Auto Heal (fly up when low HP)", false, function(v) Settings.BHT_AutoHeal = v end)
+UI:addToggle(tab, "Auto Aim (camera lock)", true, function(v)
+    Settings.BHT_SilentAim = v
+    if v then
+        installSilentAim()
+    else
+        releaseAim()
+    end
+end)
 UI:addSlider(advTab, "Flee below HP", 100, 20000, 2000, function(v) Settings.BHT_FleeHP = v end)
 UI:addSlider(advTab, "Re-engage above HP", 100, 20000, 7000, function(v) Settings.BHT_EngageHP = v end)
 UI:addSlider(advTab, "Fly speed", 0.5, 3, 1, function(v) Settings.BHT_FlySpeed = v end)
@@ -2207,7 +2556,14 @@ task.spawn(function()
 
                 if healing then
                     local hrp = Hub.getHRP()
-                    setFlyGoal(hrp and (hrp.Position + Vector3.new(0, 500, 0)) or nil)  -- fast escape upward
+                    -- rise slowly relative to the current altitude instead of a fixed
+                    -- +500 target: keeps each per-frame step small so the server's
+                    -- position validator does not yank the character back down.
+                    if hrp then
+                        setFlyGoal(hrp.Position + Vector3.new(0, 120, 0))
+                    else
+                        setFlyGoal(nil)
+                    end
                     engage.lastDmg = os.clock()  -- don't count heal time toward the timeout
                     targetBox.Set({ Content = string.format("HEALING... %d HP (waiting %d)", math.floor(hp), Settings.BHT_EngageHP or 7000) })
                     debugBox.Set({ Content = string.format("speed: %d studs/s", debugState.speed) })
@@ -2269,6 +2625,9 @@ task.spawn(function()
                                 safeBox.Set({ Content = string.format("zones: %d  nearest to target: %s", #gatherSafeParts(), nearest == math.huge and "none" or tostring(math.floor(nearest))) })
                             end
                             followAim(target)
+                            -- keep haki/race buffs up every tick while engaging
+                            pcall(ensureBusoAndKen)
+                            pcall(tryRaceAbility)
                             if inRange and thum then
                                 engage.target = target  -- remember who we are fighting
                                 doCombo(thum, target.Name)
@@ -2280,6 +2639,7 @@ task.spawn(function()
                         targetBox.Set({ Content = string.format("No valid opponent (%ds)", math.floor(idle)) })
                         engage.target = nil
                         flyGoal = nil
+                        pcall(releaseAim)
                         stopFlight()
                         -- auto server hop when nobody qualifies for a while
                         if Settings.BHT_AutoHop and idle >= (Settings.BHT_HopAfter or 15) and not hopPending then
